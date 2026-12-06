@@ -174,7 +174,7 @@ describe('CardDepositReceiptModal', () => {
       );
 
       // Shortened display – at minimum the first 10 chars should appear somewhere
-      expect(screen.getByText(/0x339b96ccb6/)).toBeInTheDocument();
+      expect(screen.getByText(/0x339b96cc/)).toBeInTheDocument();
     });
 
     it('renders mint tx hash (shortened)', () => {

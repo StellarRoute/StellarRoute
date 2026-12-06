@@ -183,7 +183,8 @@ describe('CardConfirm', () => {
       render(<CardConfirm {...mockTransactionData} fee="0.00" />);
 
       expect(screen.getByText('0.00 USDC')).toBeInTheDocument();
-      expect(screen.getByText('49.75 USDC')).toBeInTheDocument();
+      // Gross and total are both 49.75 when the fee is zero.
+      expect(screen.getAllByText('49.75 USDC')).toHaveLength(2);
     });
   });
 
@@ -200,7 +201,8 @@ describe('CardConfirm', () => {
     it('shows USD currency by default in test data', () => {
       render(<CardConfirm {...mockTransactionData} />);
 
-      expect(screen.getByText(/USD/)).toBeInTheDocument();
+      expect(screen.getByText('Amount (USD)')).toBeInTheDocument();
+      expect(screen.getByText('USD 50.00')).toBeInTheDocument();
     });
 
     it('formats USDC amounts consistently', () => {

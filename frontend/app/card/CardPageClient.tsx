@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { CardFxFreshnessBadge } from '@/components/card/CardFxFreshnessBadge';
 import {
@@ -106,6 +106,20 @@ function parseUsdcAmount(raw: string): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+export type CardHighlightTarget = 'activity';
+
+/**
+ * CARD-63: parse the `highlight` query param for `/card` deep links.
+ * Only known section names are accepted; anything else returns null so an
+ * invalid param is ignored.
+ */
+export function parseCardHighlight(
+  value: string | null | undefined,
+): CardHighlightTarget | null {
+  if (typeof value !== 'string') return null;
+  return value.trim().toLowerCase() === 'activity' ? 'activity' : null;
+}
+
 export function CardPageClient() {
   const { session } = useWallet();
   const freezeApi = useCardFreezeAction({
@@ -124,6 +138,19 @@ export function CardPageClient() {
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpError, setTopUpError] = useState<string | null>(null);
   const canUnfreeze = Boolean(session.isConnected);
+  const activityRef = useRef<HTMLElement>(null);
+
+  // CARD-63: `/card?highlight=activity` scrolls the activity section into view
+  // once on mount. Without a valid param nothing happens.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const target = parseCardHighlight(
+      new URLSearchParams(window.location.search).get('highlight'),
+    );
+    if (target === 'activity') {
+      activityRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   useEffect(() => {
     setFxSnapshot(computeCardFxQuotes(Date.now()));
@@ -342,7 +369,12 @@ export function CardPageClient() {
         )}
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-950">
+      <section
+        ref={activityRef}
+        id="card-activity"
+        data-testid="card-activity-section"
+        className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-950"
+      >
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50">Activity</h2>
           <span className="text-xs uppercase tracking-[0.2em] text-slate-500">{rows.length} items</span>

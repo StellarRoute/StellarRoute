@@ -1,5 +1,21 @@
-import { describe, it, expect } from 'vitest';
-import { requiredUsdcForFiat } from './fx';
+import { describe, expect, it } from 'vitest';
+
+import {
+  CARD_FIAT_CURRENCIES,
+  CARD_FX_MATRIX_CURRENCIES,
+  CARD_FX_MATRIX_FIXTURE_DATE,
+  CARD_FX_TTL_SECONDS,
+  computeCardFxQuotes,
+  formatCardFxRate,
+  FX_FIXTURE_DATE,
+  FX_FIXTURE_RATES,
+  getCardFxQuote,
+  getCurrencyDecimals,
+  getFixtureRate,
+  getIndicativeRatesMatrix,
+  quote,
+  requiredUsdcForFiat,
+} from './fx';
 
 describe('requiredUsdcForFiat (CARD-46)', () => {
   it('90.00 EUR at 0.90 rate with 0 balance → 100.00 USDC', () => {
@@ -39,21 +55,6 @@ describe('requiredUsdcForFiat (CARD-46)', () => {
     expect(result.requiredUsdc).toBe(0);
   });
 });
-
-import { describe, expect, it } from 'vitest';
-
-import {
-  CARD_FIAT_CURRENCIES,
-  CARD_FX_TTL_SECONDS,
-  computeCardFxQuotes,
-  formatCardFxRate,
-  FX_FIXTURE_DATE,
-  FX_FIXTURE_RATES,
-  getCardFxQuote,
-  getCurrencyDecimals,
-  getFixtureRate,
-  quote,
-} from './fx';
 
 describe('card fx quote', () => {
   describe('quote', () => {
@@ -257,16 +258,6 @@ describe('card fx quote', () => {
     });
   });
 });
-
-import { describe, expect, it } from 'vitest';
-
-import {
-  CARD_FIAT_CURRENCIES,
-  CARD_FX_MATRIX_CURRENCIES,
-  CARD_FX_MATRIX_FIXTURE_DATE,
-  computeCardFxQuotes,
-  getIndicativeRatesMatrix,
-} from './fx';
 
 function amounts(usdcAmount: number) {
   return Object.fromEntries(

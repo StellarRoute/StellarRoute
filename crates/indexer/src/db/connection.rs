@@ -499,6 +499,7 @@ mod tests {
             ]
         )
         .is_err());
+    }
 
     use super::*;
 

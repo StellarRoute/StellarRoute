@@ -39,7 +39,7 @@ const NATIVE_DECIMALS = 18;
  * `deposit_for_burn`. Display only — the authoritative pre-flight gas check
  * belongs to the bridge flow, not this modal.
  */
-const CCTP_TOP_UP_GAS_UNITS_CEILING = 300_000n;
+const CCTP_TOP_UP_GAS_UNITS_CEILING = BigInt(300_000);
 const DEFAULT_EVM_ADAPTER_ID = 'evm-injected';
 
 function parseUsdcAmount(raw: string): number | null {
@@ -55,11 +55,11 @@ function balanceOfCalldata(address: string): string {
 }
 
 function formatTokenValue(wei: bigint, decimals: number): string {
-  if (wei < 0n) return '0';
-  const base = 10n ** BigInt(decimals);
+  if (wei < BigInt(0)) return '0';
+  const base = BigInt(10) ** BigInt(decimals);
   const whole = wei / base;
   const fraction = wei % base;
-  if (fraction === 0n) return whole.toString();
+  if (fraction === BigInt(0)) return whole.toString();
   const digits = fraction
     .toString()
     .padStart(decimals, '0')
@@ -118,7 +118,7 @@ export async function readCardTopUpSourceState(
 
   try {
     const chainIdHex = await eip1193Request<string>(provider, 'eth_chainId');
-    if (toBigInt(chainIdHex, -1n) !== BigInt(network.chainId)) {
+    if (toBigInt(chainIdHex, -BigInt(1)) !== BigInt(network.chainId)) {
       return UNAVAILABLE(
         `Your wallet is not on ${network.label} yet. Switch networks to refresh this balance.`
       );
@@ -136,9 +136,9 @@ export async function readCardTopUpSourceState(
       eip1193Request<string>(provider, 'eth_gasPrice'),
     ]);
 
-    const usdc = formatTokenValue(toBigInt(rawUsdc, 0n), USDC_DECIMALS);
-    const gasFundsWei = toBigInt(rawGasFunds, 0n);
-    const gasPriceWei = toBigInt(rawGasPrice, 0n);
+    const usdc = formatTokenValue(toBigInt(rawUsdc, BigInt(0)), USDC_DECIMALS);
+    const gasFundsWei = toBigInt(rawGasFunds, BigInt(0));
+    const gasPriceWei = toBigInt(rawGasPrice, BigInt(0));
     const maxGasFeeWei = gasPriceWei * CCTP_TOP_UP_GAS_UNITS_CEILING;
 
     return {

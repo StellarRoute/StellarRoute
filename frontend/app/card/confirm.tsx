@@ -13,6 +13,15 @@ interface CardConfirmProps {
 }
 
 /**
+ * Parses a display amount such as "999,000.00". `parseFloat` stops at the
+ * first comma, so thousands separators are stripped first.
+ */
+function parseUsdc(value: string): number {
+  const parsed = Number.parseFloat(value.replace(/,/g, ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
  * CardConfirm displays transaction details before wallet signature.
  * Shows merchant, fiat amount, USDC breakdown, fee, and exchange rate.
  * This is shown BEFORE any signature is requested from the user.
@@ -86,7 +95,7 @@ export const CardConfirm: React.FC<CardConfirmProps> = ({
             Total USDC Required
           </span>
           <span className="text-xl font-bold text-blue-600 dark:text-blue-400">
-            {(parseFloat(usdcGross) + parseFloat(fee)).toFixed(2)} USDC
+            {(parseUsdc(usdcGross) + parseUsdc(fee)).toFixed(2)} USDC
           </span>
         </div>
       </div>

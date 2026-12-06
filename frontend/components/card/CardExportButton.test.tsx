@@ -15,8 +15,25 @@ const transactions: CardTransaction[] = [
   },
 ];
 
+// jsdom's Blob has no .text(); FileReader works in every environment.
+function readBlobText(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
 describe('CardExportButton', () => {
   beforeEach(() => {
+    // jsdom does not implement these; define them so they can be spied on.
+    if (typeof URL.createObjectURL !== 'function') {
+      Object.defineProperty(URL, 'createObjectURL', { value: () => '', configurable: true, writable: true });
+    }
+    if (typeof URL.revokeObjectURL !== 'function') {
+      Object.defineProperty(URL, 'revokeObjectURL', { value: () => {}, configurable: true, writable: true });
+    }
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
@@ -51,7 +68,7 @@ describe('CardExportButton', () => {
     const blob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
     expect(blob).toBeInstanceOf(Blob);
     expect(blob.type).toBe('text/csv;charset=utf-8;');
-    const text = await blob.text();
+    const text = await readBlobText(blob);
     expect(text).toContain('Timestamp,Type,Description/Merchant');
     expect(text).toContain('Coffee Shop');
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');

@@ -21,7 +21,7 @@ beforeEach(() => {
   delete process.env.NEXT_PUBLIC_FLAG_ROUTES_BETA;
   delete process.env.NEXT_PUBLIC_FLAG_SWAP_UI_V2;
   delete process.env.NEXT_PUBLIC_FLAG_REAL_XDR;
-  delete process.env.NEXT_PUBLIC_FLAG_AI_AGENT;
+  delete process.env.NEXT_PUBLIC_AI_AGENT;
 });
 
 describe("resolveFlag / ai_agent default", () => {
@@ -31,7 +31,7 @@ describe("resolveFlag / ai_agent default", () => {
   });
 
   it("honors explicit ai_agent=true from env", () => {
-    process.env.NEXT_PUBLIC_FLAG_AI_AGENT = "true";
+    process.env.NEXT_PUBLIC_AI_AGENT = "true";
     expect(resolveFlagForInitialRender("ai_agent")).toBe(true);
     expect(resolveFlag("ai_agent")).toBe(true);
   });

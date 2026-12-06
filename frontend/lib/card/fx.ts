@@ -54,6 +54,7 @@ export function requiredUsdcForFiat({
   };
 }
 
+/**
  * Card FX quote fixtures (CARD-10 companion for CARD-48).
  *
  * Rates are indicative fixtures, not a live price feed. StellarRoute never

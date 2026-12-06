@@ -133,7 +133,7 @@ describe('OfframpPage empty destination', () => {
     render(<OfframpPage />);
 
     expect(screen.getByTestId('offramp-destination-form')).toBeInTheDocument();
-    expect(screen.getByText('Select your bank')).toBeInTheDocument();
+    expect(screen.getByTestId('offramp-bank-search')).toHaveValue('');
     expect(screen.getByTestId('offramp-account-number')).toHaveValue('');
     expect(screen.getByTestId('offramp-account-name')).toHaveValue('');
   });

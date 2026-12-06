@@ -100,3 +100,15 @@ export const Split = Icon;
 export const ShieldCheck = Icon;
 export const Diff = Icon;
 export const Scale = Icon;
+
+// Icons imported by components but previously missing from this mock
+export const CheckCheck = Icon;
+export const CheckCircle = Icon;
+export const Circle = Icon;
+export const CircleCheck = Icon;
+export const LogOut = Icon;
+export const OctagonX = Icon;
+export const Plug = Icon;
+export const QrCode = Icon;
+export const Timer = Icon;
+export const Unplug = Icon;

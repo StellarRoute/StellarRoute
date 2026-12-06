@@ -51,7 +51,7 @@ function readEnvFlag(flag: FlagName): boolean | undefined {
               : flag === 'analytics'
                 ? process.env.NEXT_PUBLIC_FEATURE_ANALYTICS
                 : flag === 'ai_agent'
-                  ? process.env.NEXT_PUBLIC_FLAG_AI_AGENT
+                  ? process.env.NEXT_PUBLIC_AI_AGENT
                   : flag === 'card'
                     ? (process.env.NEXT_PUBLIC_FLAG_CARD ?? process.env.NEXT_PUBLIC_CARD_ENABLED)
                     : flag === 'history_csv_export'

@@ -10,10 +10,10 @@
  *  4. useStaleQuote hook — price impact changed exactly at threshold (boundary)
  *  5. useStaleQuote hook — price impact change below threshold (fresh)
  *  6. useStaleQuote hook — resets baseline when new quote arrives
- *  7. SwapButton renders "Update Quote" CTA in stale_quote state (disabled = false)
- *  8. SwapButton "Update Quote" is disabled while loading
- *  9. SwapButton calls onUpdateQuote when clicked
- * 10. SwapButton Confirm is NOT rendered in stale_quote state (only Update Quote)
+ *  7. SwapButton renders "Refresh quote" CTA in stale_quote state (disabled = false)
+ *  8. SwapButton "Refresh quote" is disabled while loading
+ *  9. SwapButton calls onRefreshQuote when clicked
+ * 10. SwapButton Confirm is NOT rendered in stale_quote state (only Refresh quote)
  * 11. SwapButton does NOT call onSwap in stale_quote state
  */
 
@@ -223,45 +223,45 @@ describe('useStaleQuote', () => {
 describe('SwapButton stale_quote state', () => {
   afterEach(() => cleanup());
 
-  it('renders an "Update Quote" button that is enabled', () => {
+  it('renders an "Refresh quote" button that is enabled', () => {
     render(
       <SwapButton
         state="stale_quote"
         onSwap={() => {}}
-        onUpdateQuote={() => {}}
+        onRefreshQuote={() => {}}
       />,
     );
 
-    const btn = screen.getByRole('button', { name: /update quote/i });
+    const btn = screen.getByRole('button', { name: /refresh quote/i });
     expect(btn).toBeInTheDocument();
     expect(btn).not.toBeDisabled();
   });
 
-  it('disables "Update Quote" while isLoading=true', () => {
+  it('disables "Refresh quote" while isLoading=true', () => {
     render(
       <SwapButton
         state="stale_quote"
         onSwap={() => {}}
-        onUpdateQuote={() => {}}
+        onRefreshQuote={() => {}}
         isLoading
       />,
     );
 
-    expect(screen.getByRole('button', { name: /update quote/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /refresh quote/i })).toBeDisabled();
   });
 
-  it('calls onUpdateQuote when the button is clicked', () => {
-    const onUpdateQuote = vi.fn();
+  it('calls onRefreshQuote when the button is clicked', () => {
+    const onRefreshQuote = vi.fn();
     render(
       <SwapButton
         state="stale_quote"
         onSwap={() => {}}
-        onUpdateQuote={onUpdateQuote}
+        onRefreshQuote={onRefreshQuote}
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /update quote/i }));
-    expect(onUpdateQuote).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /refresh quote/i }));
+    expect(onRefreshQuote).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT render a "Review Swap" / Confirm button in stale_quote state', () => {
@@ -269,7 +269,7 @@ describe('SwapButton stale_quote state', () => {
       <SwapButton
         state="stale_quote"
         onSwap={() => {}}
-        onUpdateQuote={() => {}}
+        onRefreshQuote={() => {}}
       />,
     );
 
@@ -283,12 +283,12 @@ describe('SwapButton stale_quote state', () => {
       <SwapButton
         state="stale_quote"
         onSwap={onSwap}
-        onUpdateQuote={() => {}}
+        onRefreshQuote={() => {}}
       />,
     );
 
     // Click the Update Quote button — onSwap should never fire
-    fireEvent.click(screen.getByRole('button', { name: /update quote/i }));
+    fireEvent.click(screen.getByRole('button', { name: /refresh quote/i }));
     expect(onSwap).not.toHaveBeenCalled();
   });
 });

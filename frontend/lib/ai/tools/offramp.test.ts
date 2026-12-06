@@ -89,7 +89,7 @@ describe('buildCashOutQuote — fixture NGN amounts and indicative', () => {
     expect(quote).not.toBeNull();
     expect(quote!.indicative).toBe(true);
     expect(quote!.sourceSymbol).toBe('USDC');
-    expect(quote!.sourceAmount).toBe('100.0000000');
+    expect(quote!.sourceAmount).toBe('100.00');
     // 100 USDC * 1580 NGN/USDC = 158,000 NGN (before fee)
     // fee = 0.5% of 100 = 0.5 USDC
     // net = 99.5 USDC

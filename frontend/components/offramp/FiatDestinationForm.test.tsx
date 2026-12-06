@@ -124,15 +124,15 @@ describe('FiatDestinationForm', () => {
   it('shows the bank placeholder until a bank is selected', () => {
     setup({ bankCode: '' });
 
-    expect(screen.getByTestId('offramp-bank-select')).toBeInTheDocument();
-    expect(screen.getByText('Select your bank')).toBeInTheDocument();
+    const search = screen.getByTestId('offramp-bank-search');
+    expect(search).toHaveValue('');
+    expect(search).toHaveAttribute('placeholder', 'Search bank name or code…');
   });
 
   it('shows the selected bank name once a bank code is set', () => {
     setup({ bankCode: '044' });
 
-    expect(screen.getByText('Access Bank')).toBeInTheDocument();
-    expect(screen.queryByText('Select your bank')).not.toBeInTheDocument();
+    expect(screen.getByTestId('offramp-bank-search')).toHaveValue('Access Bank');
   });
 
   it('sanitizes the account number to 10 NUBAN digits', async () => {

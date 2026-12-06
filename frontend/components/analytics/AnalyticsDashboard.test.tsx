@@ -8,6 +8,8 @@ import { useCacheMetrics, usePoolStats } from "@/hooks/useApi";
 vi.mock("@/hooks/useApi", () => ({
   useCacheMetrics: vi.fn(),
   usePoolStats: vi.fn(),
+  // PairSelector (rendered by the dashboard) reads the pair list.
+  usePairs: () => ({ data: [], loading: false, error: null, refresh: vi.fn() }),
 }));
 
 const mockUseCacheMetrics = vi.mocked(useCacheMetrics);

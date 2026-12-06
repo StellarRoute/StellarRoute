@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ import {
   parseSubscriptions,
   type AiSubscription,
 } from "./subscription";
+import { AgentChat } from "./AgentChat";
+import { AgentStatusChip } from "./AgentStatusChip";
 
 function SubscriptionReminder() {
   const [dueSubscription, setDueSubscription] =
@@ -78,11 +81,6 @@ function SubscriptionReminder() {
     </main>
   );
 }
-'use client';
-
-import * as React from 'react';
-import { AgentStatusChip } from './AgentStatusChip';
-import { AgentChat } from './AgentChat';
 
 function isAiAgentEnabled(): boolean {
   if (typeof window !== 'undefined') {

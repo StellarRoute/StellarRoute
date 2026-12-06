@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { RouteVisualization } from '@/components/shared/RouteVisualization';
 import { TradeRouteDisplay } from '@/components/shared/TradeRouteDisplay';
 import type { PathStep, PriceQuote } from '@/types';
+import type { SplitRouteQuotePayload } from '@/types/route';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -90,7 +91,7 @@ const complexPath: PathStep[] = [
   },
 ];
 
-const splitRouteQuote: PriceQuote = {
+const splitRouteQuote: PriceQuote & SplitRouteQuotePayload = {
   base_asset: { asset_type: 'native' },
   quote_asset: {
     asset_type: 'credit_alphanum4',

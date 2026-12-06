@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+
 import { OfframpPageClient } from './OfframpPageClient';
 import { buildPageMetadata } from '@/lib/seo';
 
@@ -11,7 +13,10 @@ export const metadata = buildPageMetadata({
 export default function OfframpPage() {
   return (
     <div className="mx-auto w-full max-w-5xl py-2 sm:py-4">
-      <OfframpPageClient />
+      {/* useSearchParams() needs a Suspense boundary for static prerender. */}
+      <Suspense fallback={null}>
+        <OfframpPageClient />
+      </Suspense>
     </div>
   );
 }

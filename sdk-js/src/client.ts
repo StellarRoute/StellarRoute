@@ -24,7 +24,6 @@ import type {
   RouteResponse,
   SimulateRouteRequest,
   SimulateRouteResponse,
-  StellarSdkNetwork,
   PreparedSwapResponse,
   PrepareSwapOptions,
   SwapConfirmResult,
@@ -1067,13 +1066,7 @@ export class StellarRouteClient {
    */
   async agentHealth(signal?: AbortSignal): Promise<AgentHealth> {
     try {
-      const body = await this.request<unknown>(
-        '/api/v1/agent/health',
-        signal,
-        this.retries,
-        'GET',
-        undefined,
-      );
+      const body = await this.request<unknown>('/api/v1/agent/health', { signal });
       return unwrapApiData<AgentHealth>(body);
     } catch (err) {
       if (isStellarRouteApiError(err) && err.status === 404) {
@@ -1093,13 +1086,7 @@ export class StellarRouteClient {
     signal?: AbortSignal,
   ): Promise<AgentCatalogResponse | { enabled: false }> {
     try {
-      const body = await this.request<unknown>(
-        '/api/v1/agent/catalog',
-        signal,
-        this.retries,
-        'GET',
-        undefined,
-      );
+      const body = await this.request<unknown>('/api/v1/agent/catalog', { signal });
       return unwrapApiData<AgentCatalogResponse>(body);
     } catch (err) {
       if (isStellarRouteApiError(err) && err.status === 404) {
@@ -1121,13 +1108,11 @@ export class StellarRouteClient {
     signal?: AbortSignal,
   ): Promise<ValidateAgentIntentResponse | { enabled: false }> {
     try {
-      const body = await this.request<unknown>(
-        '/api/v1/agent/intents/validate',
+      const body = await this.request<unknown>('/api/v1/agent/intents/validate', {
         signal,
-        this.retries,
-        'POST',
-        intent,
-      );
+        method: 'POST',
+        body: intent,
+      });
       return unwrapApiData<ValidateAgentIntentResponse>(body);
     } catch (err) {
       if (isStellarRouteApiError(err) && err.status === 404) {
@@ -1380,6 +1365,7 @@ const abortableSleep = (
     }, ms);
     const abort = () => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
       reject(onAbort());
     };
     signal.addEventListener('abort', abort, { once: true });

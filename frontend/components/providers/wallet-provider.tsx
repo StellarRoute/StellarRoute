@@ -97,6 +97,7 @@ interface WalletProviderProps {
 export function WalletProvider({
   children,
   defaultNetwork = STELLAR_NETWORK,
+  initialState,
 }: WalletProviderProps) {
   const [address, setAddress] = React.useState<string | null>(null);
   const [isConnected, setIsConnected] = React.useState(false);

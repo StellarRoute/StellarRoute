@@ -205,6 +205,37 @@ describe("useFeatureFlag", () => {
     expect(result.current.enabled).toBe(false);
   });
 
+  it("retries remote flag discovery after a transient fetch failure", async () => {
+    process.env.NEXT_PUBLIC_FLAGS_URL = "https://flags.example.com/flags.json";
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const transient = new Error("transient network error");
+    // Exhaust the in-flight discovery retries so the first consumer settles
+    // without a cached result.
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ routes_beta: true }),
+    } as Response);
+
+    const { result } = renderHook(() => useFeatureFlag("routes_beta"));
+    await waitFor(() => expect(result.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    expect(result.current.enabled).toBe(false);
+
+    // A later consumer must retry discovery instead of hitting the poisoned
+    // empty cache left behind by the failed request.
+    const { result: retried } = renderHook(() => useFeatureFlag("routes_beta"));
+    await waitFor(() => expect(retried.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    expect(retried.current.enabled).toBe(true);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it("ignores non-boolean remote flag values instead of coercing them", async () => {
     process.env.NEXT_PUBLIC_FLAGS_URL = "https://flags.example.com/flags.json";
     mockFetch({

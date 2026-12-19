@@ -24,7 +24,7 @@ jobs:
     if: ${{ vars.DEPLOY_MAINNET_ENABLED == 'true' || github.event.inputs.dry_run == 'true' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

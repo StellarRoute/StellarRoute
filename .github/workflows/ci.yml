@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry and build artifacts
@@ -99,7 +99,7 @@ jobs:
     name: JS SDK Checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -119,7 +119,7 @@ jobs:
     name: Frontend ESLint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -136,7 +136,7 @@ jobs:
     needs: frontend-lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -186,7 +186,7 @@ jobs:
               --exclude 'components/providers/**'
               --exclude 'components/settings/**'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -210,7 +210,7 @@ jobs:
     name: Frontend Ladle Storybook
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

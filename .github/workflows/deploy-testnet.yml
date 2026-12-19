@@ -26,7 +26,7 @@ jobs:
     if: ${{ inputs.deploy_router }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -90,7 +90,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.deploy-router.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

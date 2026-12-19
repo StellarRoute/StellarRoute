@@ -83,7 +83,7 @@ PROBES=(
     "quote_smoke_xlm_usdc|GET|/api/v1/quote/XLM/USDC|200|2000|amount=100.0"
     "quote_smoke_usdc_xlm|GET|/api/v1/quote/USDC/XLM|200|2000|amount=100.0"
     "quote_smoke_xlm_eurc|GET|/api/v1/quote/XLM/EURC|200|2000|amount=100.0"
-    "route_smoke_xlm_usdc|GET|/api/v1/route/XLM/USDC|200|5000|amount=100.0"
+    "route_smoke_xlm_usdc|GET|/api/v1/routes/XLM/USDC|200|5000|amount=100.0"
 )
 
 # Load probe thresholds (P50/P95/P99) — used for summary only; actual

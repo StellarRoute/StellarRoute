@@ -32,6 +32,54 @@ jobs:
             --timeout 15
         shell: bash
 
+  route-probe-smoke:
+    name: Route Probe Smoke Fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify route probe uses registered /api/v1/routes path
+        run: |
+          chmod +x scripts/slo-probe.sh
+          # Stub server exposing only the documented plural route path.
+          cat > /tmp/route-stub.py <<'PY'
+          import http.server, socketserver, sys
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == "/api/v1/routes/XLM/USDC":
+                      body = b'{"routes":[]}'
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  else:
+                      self.send_response(404)
+                      self.end_headers()
+              def log_message(self, *args):
+                  pass
+
+          with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+              print(httpd.server_address[1], flush=True)
+              httpd.serve_forever()
+          PY
+          python3 /tmp/route-stub.py > /tmp/route-stub.port &
+          STUB_PID=$!
+          trap 'kill $STUB_PID 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            [ -s /tmp/route-stub.port ] && break
+            sleep 0.1
+          done
+          PORT=$(cat /tmp/route-stub.port)
+          echo "Stub server listening on 127.0.0.1:$PORT"
+          # Run only the route probe against the stub; it must hit /api/v1/routes/XLM/USDC.
+          ./scripts/slo-probe.sh \
+            --base-url "http://127.0.0.1:$PORT" \
+            --only route \
+            --timeout 5
+        shell: bash
+
   load-probes:
     name: SLO Load Probes
     runs-on: ubuntu-latest

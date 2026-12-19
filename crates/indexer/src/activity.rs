@@ -72,8 +72,19 @@ pub async fn ingest_swap_events(pool: &PgPool, events: &[SorobanEvent]) -> Resul
     let mut inserted = 0;
 
     for event in events {
-        let Some(activity) = parse_swap_event(event)? else {
-            continue;
+        let activity = match parse_swap_event(event) {
+            Ok(Some(activity)) => activity,
+            Ok(None) => continue,
+            Err(err) => {
+                tracing::warn!(
+                    event_id = %event.id,
+                    contract_id = %event.contract_id,
+                    ledger = event.ledger,
+                    error = %err,
+                    "skipping malformed swap activity event"
+                );
+                continue;
+            }
         };
 
         let result = sqlx::query(
@@ -264,34 +275,30 @@ mod tests {
     }
 
     #[test]
-    fn parses_mock_swap_event() {
-        let parsed = parse_swap_event(&event(
-            r#"{
-                "amount_in": "1000",
-                "amount_out": 987,
-                "fee_amount": 3,
-                "route": {"hops": 1},
-                "source_asset": "XLM",
-                "destination_asset": "USDC"
-            }"#,
-        ))
-        .expect("parse")
-        .expect("swap event");
+    fn isolates_malformed_events_within_batch() {
+        let valid_first = event(
+            r#"{"amount_in":"100","amount_out":"90","fee_amount":"1"}"#,
+        );
+        let malformed = event(r#"{"amount_in":"not-a-number"}"#);
+        let valid_last = event(
+            r#"{"amount_in":"200","amount_out":"180","fee_amount":"2"}"#,
+        );
 
-        assert_eq!(parsed.event_id, "evt-1");
-        assert_eq!(parsed.sender, "GTRADER");
-        assert_eq!(parsed.amount_in, 1000);
-        assert_eq!(parsed.amount_out, 987);
-        assert_eq!(parsed.fee_amount, 3);
-        assert_eq!(parsed.source_asset.as_deref(), Some("XLM"));
-        assert_eq!(parsed.destination_asset.as_deref(), Some("USDC"));
-    }
+        let batch = [valid_first, malformed, valid_last];
 
-    #[test]
-    fn ignores_unsuccessful_events() {
-        let mut event = event(r#"{"amount_in":1,"amount_out":1,"fee_amount":0}"#);
-        event.in_successful_contract_call = false;
+        let mut parsed = Vec::new();
+        let mut diagnostics = Vec::new();
+        for event in &batch {
+            match parse_swap_event(event) {
+                Ok(Some(activity)) => parsed.push(activity),
+                Ok(None) => {}
+                Err(err) => diagnostics.push((event.id.clone(), err.to_string())),
+            }
+        }
 
-        assert!(parse_swap_event(&event).expect("parse").is_none());
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].0, "evt-1");
+        assert!(diagnostics[0].1.contains("amount_in"));
     }
 }

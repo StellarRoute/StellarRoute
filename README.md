@@ -495,3 +495,8 @@ This project is part of the **Stellar open-source ecosystem** and actively parti
 **We're actively building and need your help!** Whether you're a Rust expert or just starting your blockchain journey, there's a place for you in StellarRoute.
 
 **Built with ❤️ for the Stellar ecosystem**
+
+## Handsoff notes
+
+<!-- handsoff-issue-1880 -->
+- #1880: [indexer] Drain out-of-order indexer events in contiguous sequence order

@@ -158,6 +158,8 @@ export class StellarRouteWebSocket {
   private state: WebSocketState = 'disconnected';
   private listeners: Set<EventListener> = new Set();
   private subscriptions: Map<string, Subscription> = new Map();
+  /** Maps local subscription ID → server-assigned subscription_id (from subscription_confirmed). */
+  private serverSubscriptionIds: Map<string, string> = new Map();
   private reconnectAttempts = 0;
   private reconnectTimeout: any = null;
   private connectionTimeout: any = null;
@@ -289,6 +291,7 @@ export class StellarRouteWebSocket {
     
     this.setState('disconnected');
     this.subscriptions.clear();
+    this.serverSubscriptionIds.clear();
   }
 
   /**
@@ -333,13 +336,18 @@ export class StellarRouteWebSocket {
     if (!subscription) return;
 
     if (this.isConnected()) {
-      this.send({
-        action: 'unsubscribe',
-        subscription,
-      });
+      // Use the server-assigned subscription_id when available; fall back to
+      // the full subscription object for servers that do not send one.
+      const serverSid = this.serverSubscriptionIds.get(subscriptionId);
+      if (serverSid !== undefined) {
+        this.send({ action: 'unsubscribe', subscription_id: serverSid });
+      } else {
+        this.send({ action: 'unsubscribe', subscription });
+      }
     }
 
     this.subscriptions.delete(subscriptionId);
+    this.serverSubscriptionIds.delete(subscriptionId);
     this.emit({
       type: 'subscription_removed',
       subscription,
@@ -436,6 +444,20 @@ export class StellarRouteWebSocket {
           break;
 
         case 'subscription_confirmed':
+          // Store the server-assigned subscription_id so unsubscribe frames
+          // can use it instead of re-sending the full subscription object.
+          if (message.subscription_id !== undefined) {
+            for (const [localId, sub] of this.subscriptions) {
+              if (
+                sub.type === message.subscription?.type &&
+                sub.base === message.subscription?.base &&
+                sub.quote === message.subscription?.quote
+              ) {
+                this.serverSubscriptionIds.set(localId, String(message.subscription_id));
+                break;
+              }
+            }
+          }
           this.emit({
             type: 'subscription_confirmed',
             subscription: message.subscription,
@@ -498,6 +520,8 @@ export class StellarRouteWebSocket {
   }
 
   private resubscribeAll(): void {
+    // Clear stale server IDs; the server will issue new ones on reconfirmation.
+    this.serverSubscriptionIds.clear();
     for (const [id, subscription] of this.subscriptions) {
       this.log('Resubscribing to', id);
       this.send({

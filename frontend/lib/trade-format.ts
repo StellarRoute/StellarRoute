@@ -1,26 +1,28 @@
-// frontend/lib/trade-format.ts
-
 export function truncateTxHash(hash: string): string {
-  if (hash.length <= 12) return hash;
-  return hash.slice(0, 8) + "…" + hash.slice(-4);
+  if (hash.length <= 13) return hash;
+  return `${hash.slice(0, 8)}...${hash.slice(-4)}`;
 }
 
 export function formatTradeTimestamp(date: Date): string {
-  const year = Math.abs(date.getUTCFullYear()) % 10000;
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${year.toString().padStart(4, '0')}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  const hours = String(date.getUTCHours()).padStart(2, '0');
+  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
 }
+
+const DECIMAL_PATTERN = /^\d+(?:\.\d+)?$/;
 
 export function formatTradeAmount(amount: string): string {
-  const num = parseFloat(amount);
-  if (isNaN(num)) return amount;
-  
-  // Use Number() to convert to a clean number, then string
-  // This effectively handles trailing zeros automatically (e.g., 1.50 -> 1.5)
-  // We only return "0" if the number is actually 0.
-  return Number(num.toFixed(7)).toString();
-}
+  const trimmed = amount.trim();
+  if (!DECIMAL_PATTERN.test(trimmed)) {
+    return '0';
+  }
 
-export function stellarExplorerUrl(txHash: string): string {
-  return `https://stellar.expert/explorer/public/tx/${txHash}`;
+  const [integerPart, fractionalPart = ''] = trimmed.split('.');
+  const truncatedFraction = fractionalPart.slice(0, 7).replace(/0+$/, '');
+  const normalizedInteger = integerPart.replace(/^0+(?=\d)/, '');
+
+  return truncatedFraction ? `${normalizedInteger}.${truncatedFraction}` : normalizedInteger;
 }

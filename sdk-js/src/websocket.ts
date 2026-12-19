@@ -162,6 +162,8 @@ export class StellarRouteWebSocket {
   private reconnectTimeout: any = null;
   private connectionTimeout: any = null;
   private shouldReconnect = true;
+  /** Shared promise for a handshake in flight; concurrent connect() calls join it. */
+  private connectPromise: Promise<void> | null = null;
 
   constructor(baseUrl = 'ws://localhost:8080', options?: WebSocketOptions) {
     this.baseUrl = baseUrl.replace(/\/$/, '').replace(/^http/, 'ws');
@@ -186,52 +188,71 @@ export class StellarRouteWebSocket {
   /**
    * Connect to the WebSocket server.
    * Automatically reconnects on disconnection unless disconnect() was called.
+   * Concurrent callers share the same handshake promise instead of racing.
    */
   async connect(): Promise<void> {
-    if (this.state === 'connected' || this.state === 'connecting') {
+    if (this.state === 'connected') {
       return;
+    }
+
+    // A handshake is already in flight — share it.
+    if (this.connectPromise !== null) {
+      return this.connectPromise;
     }
 
     this.shouldReconnect = true;
     this.setState('connecting');
 
-    return new Promise((resolve, reject) => {
+    this.connectPromise = new Promise<void>((resolve, reject) => {
+      // settle ensures resolve/reject is called exactly once and clears the
+      // shared promise so the next connect() starts a fresh handshake.
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        this.connectPromise = null;
+        fn();
+      };
+
       try {
         const wsUrl = `${this.baseUrl}/ws`;
         this.log('Connecting to', wsUrl);
-        
+
         const currentWs = this.wsFactory.create(wsUrl);
         this.ws = currentWs;
-        
+
         // Connection timeout
         this.connectionTimeout = this.clock.setTimeout(() => {
           if (this.ws === currentWs && this.ws.readyState !== 1 /* OPEN */) {
             this.log('Connection timeout');
-            this.ws.close();
-            reject(new Error('Connection timeout'));
+            settle(() => reject(new Error('Connection timeout')));
+            this.ws?.close();
           }
         }, this.options.connectionTimeoutMs);
 
         currentWs.onopen = () => {
           if (this.ws !== currentWs) return;
-          
+
           this.clearConnectionTimeout();
           this.setState('connected');
           this.reconnectAttempts = 0;
           this.log('Connected');
-          
+
           // Resubscribe to all active subscriptions
           this.resubscribeAll();
-          resolve();
+          settle(() => resolve());
         };
 
         currentWs.onclose = (event) => {
           if (this.ws !== currentWs) return;
-          
+
           this.clearConnectionTimeout();
           this.log('Disconnected', event?.code, event?.reason);
-          
+
           this.setState('disconnected');
+
+          // Reject the connect promise when the socket closes before onopen.
+          settle(() => reject(new Error(`WebSocket closed before connecting (code ${event?.code})`)));
 
           // Attempt reconnection if not intentionally disconnected
           if (this.shouldReconnect && this.reconnectAttempts < this.options.maxReconnectAttempts) {
@@ -248,7 +269,7 @@ export class StellarRouteWebSocket {
 
         currentWs.onerror = (error) => {
           if (this.ws !== currentWs) return;
-          
+
           this.clearConnectionTimeout();
           this.log('WebSocket error', error);
           this.emit({
@@ -257,6 +278,9 @@ export class StellarRouteWebSocket {
             message: 'WebSocket connection error',
             timestamp: this.clock.now(),
           });
+          // Reject if the handshake hasn't resolved yet (close follows, but
+          // settle here too so callers aren't left dangling on error-only paths).
+          settle(() => reject(new Error('WebSocket connection error')));
         };
 
         currentWs.onmessage = (event) => {
@@ -267,9 +291,11 @@ export class StellarRouteWebSocket {
       } catch (error) {
         this.clearConnectionTimeout();
         this.setState('disconnected');
-        reject(error);
+        settle(() => reject(error));
       }
     });
+
+    return this.connectPromise;
   }
 
   /**

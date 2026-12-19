@@ -357,3 +357,43 @@ fn update_backpressure_state(
         *backpressure_since = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error_code(raw: &str) -> String {
+        match classify_parse_error(raw).payload {
+            ServerPayload::Error { code, .. } => code,
+            _ => panic!("expected an error message"),
+        }
+    }
+
+    #[test]
+    fn parse_failures_are_classified() {
+        assert_eq!(error_code("{"), "unknown_action");
+        assert_eq!(error_code(r#"{"subscription":{}}"#), "unknown_action");
+        assert_eq!(
+            error_code(r#"{"action":"subscribe","subscription":{}}"#),
+            "invalid_subscription"
+        );
+        assert_eq!(error_code(r#"{"action":"dance"}"#), "unknown_action");
+    }
+
+    #[tokio::test]
+    async fn backpressure_state_tracks_full_and_drained_channel() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut since = None;
+
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_none());
+
+        tx.try_send(ServerMessage::now(ServerPayload::Ping)).unwrap();
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_some());
+
+        rx.recv().await.expect("queued message");
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_none());
+    }
+}

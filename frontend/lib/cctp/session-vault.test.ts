@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
   patchCctpSessionRecovery,
   setPendingEvmTx,
@@ -6,6 +6,7 @@ import {
   buildCctpSessionRecord,
   clearCctpSession,
   sessionRequiresBindingRecovery,
+  CCTP_SESSION_TTL_MS,
 } from './session-vault';
 import { buildWalletRoleBindings } from './wallet-role-binding';
 
@@ -179,5 +180,87 @@ describe('session-vault wallet binding migration', () => {
         '0x742d35cc6634c0532925a3b844bc9e7595f0beb0',
       );
     }
+  });
+});
+
+describe('session-vault stage-aware recovery lifetime', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    clearCctpSession();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('removes an expired untouched quote', () => {
+    const record = buildCctpSessionRecord({
+      transferId: 'quote-1',
+      accessToken: 'tok',
+      idempotencyKey: 'k1',
+      recovery: {
+        corridorId: 'c1',
+        direction: 'evm_to_stellar',
+        sourceChainId: 'ethereum-sepolia',
+        destChainId: 'stellar',
+        amount: '10',
+        recipient: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+        walletBindings: defaultBindings() ?? undefined,
+      },
+    });
+    save(record);
+    vi.advanceTimersByTime(CCTP_SESSION_TTL_MS + 1);
+    const loaded = loadCctpSession();
+    expect(loaded.ok).toBe(false);
+    expect(sessionStorage.getItem('stellarroute:cctp:v1')).toBeNull();
+  });
+
+  it('allows a broadcast transfer to resume beyond the quote deadline', () => {
+    const record = buildCctpSessionRecord({
+      transferId: 'burn-1',
+      accessToken: 'tok',
+      idempotencyKey: 'k1',
+      recovery: {
+        corridorId: 'c1',
+        direction: 'evm_to_stellar',
+        sourceChainId: 'ethereum-sepolia',
+        destChainId: 'stellar',
+        amount: '10',
+        recipient: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+        walletBindings: defaultBindings() ?? undefined,
+      },
+    });
+    save(record);
+    patchCctpSessionRecovery({ burnPrepareStep: 'burn_broadcast' });
+    vi.advanceTimersByTime(CCTP_SESSION_TTL_MS + 60 * 60 * 1000);
+    const loaded = loadCctpSession();
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      expect(loaded.record.recovery.burnPrepareStep).toBe('burn_broadcast');
+    }
+  });
+
+  it('clears the stored record on terminal status', () => {
+    const record = buildCctpSessionRecord({
+      transferId: 'burn-2',
+      accessToken: 'tok',
+      idempotencyKey: 'k1',
+      recovery: {
+        corridorId: 'c1',
+        direction: 'evm_to_stellar',
+        sourceChainId: 'ethereum-sepolia',
+        destChainId: 'stellar',
+        amount: '10',
+        recipient: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+        walletBindings: defaultBindings() ?? undefined,
+      },
+    });
+    save(record);
+    patchCctpSessionRecovery({ burnPrepareStep: 'burn_broadcast' });
+    clearCctpSession();
+    expect(loadCctpSession().ok).toBe(false);
+    expect(sessionStorage.getItem('stellarroute:cctp:v1')).toBeNull();
   });
 });

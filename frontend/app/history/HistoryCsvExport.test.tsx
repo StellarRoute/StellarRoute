@@ -109,6 +109,16 @@ describe('recordsToCsv', () => {
     const rows = recordsToCsv([]);
     expect(rows).toBe('id,txHash,timestamp,action,amount,asset');
   });
+
+  it('exports Unknown for missing or invalid timestamps instead of today or Invalid Date (#1843)', () => {
+    const rows = recordsToCsv([
+      { id: 'e-null', txHash: 'h1', timestamp: null, action: 'SWAP', amount: '10', asset: 'XLM → USDC' },
+      { id: 'e-bad', txHash: 'h2', timestamp: new Date('invalid'), action: 'SWAP', amount: '5', asset: 'XLM → USDC' },
+    ]);
+    const lines = rows.split('\n');
+    expect(lines[1]).toBe('"e-null","h1",Unknown,"SWAP","10","XLM → USDC"');
+    expect(lines[2]).toBe('"e-bad","h2",Unknown,"SWAP","5","XLM → USDC"');
+  });
 });
 
 describe('History CSV export (flag off)', () => {

@@ -7,6 +7,7 @@ import { ViewState } from '@/components/shared/ViewState';
 import { Button } from '@/components/ui/button';
 import { useStellarRouteClient } from '@/hooks/useStellarRouteClient';
 import { useFeatureFlag } from '@/hooks/useFeatureFlag';
+import { formatTradeTimestampCsv, parseTradeTimestamp } from '@/lib/trade-format';
 import type { TradeRecord } from '@/types/trade';
 
 /** How many events to request per fetch page. */
@@ -16,7 +17,7 @@ const HISTORY_PAGE_SIZE = 500;
 export function recordsToCsv(records: TradeRecord[]): string {
   const header = 'id,txHash,timestamp,action,amount,asset';
   const rows = records.map((r) => {
-    const ts = r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp);
+    const ts = formatTradeTimestampCsv(r.timestamp);
     const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
     return [escape(r.id), escape(r.txHash), ts, escape(r.action), escape(r.amount), escape(r.asset)].join(',');
   });
@@ -103,9 +104,7 @@ export function HistoryPageClient({ address }: { address?: string }) {
             .map((swap) => ({
               id: swap.event_id,
               txHash: swap.paging_token,
-              timestamp: swap.ledger_closed_at
-                ? new Date(swap.ledger_closed_at)
-                : new Date(),
+              timestamp: parseTradeTimestamp(swap.ledger_closed_at),
               action: 'SWAP',
               amount: swap.amount_in,
               asset: `${swap.source_asset || 'Unknown'} → ${swap.destination_asset || 'Unknown'}`,

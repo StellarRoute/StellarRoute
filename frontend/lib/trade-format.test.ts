@@ -1,7 +1,14 @@
 // frontend/lib/trade-format.test.ts
-import { describe, it } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
-import { truncateTxHash, formatTradeTimestamp, formatTradeAmount } from './trade-format';
+import {
+  truncateTxHash,
+  formatTradeTimestamp,
+  formatTradeTimestampCsv,
+  parseTradeTimestamp,
+  formatTradeAmount,
+  UNKNOWN_TIMESTAMP_LABEL,
+} from './trade-format';
 
 describe('trade-format utilities', () => {
   it('should truncate hash correctly', () => {
@@ -36,5 +43,21 @@ describe('trade-format utilities', () => {
         return hasValidDecimals && noTrailingZeros;
       })
     );
+  });
+
+  it('preserves unknown or malformed confirmation timestamps without substituting current time', () => {
+    expect(parseTradeTimestamp(null)).toBeNull();
+    expect(parseTradeTimestamp(undefined)).toBeNull();
+    expect(parseTradeTimestamp('')).toBeNull();
+    expect(parseTradeTimestamp('not-a-timestamp')).toBeNull();
+    expect(parseTradeTimestamp(new Date('invalid'))).toBeNull();
+
+    const parsed = parseTradeTimestamp('2026-01-15T12:30:00Z');
+    expect(parsed?.toISOString()).toBe('2026-01-15T12:30:00.000Z');
+
+    expect(formatTradeTimestamp(null)).toBe(UNKNOWN_TIMESTAMP_LABEL);
+    expect(formatTradeTimestamp(new Date('invalid'))).toBe(UNKNOWN_TIMESTAMP_LABEL);
+    expect(formatTradeTimestampCsv(null)).toBe(UNKNOWN_TIMESTAMP_LABEL);
+    expect(formatTradeTimestampCsv(new Date('invalid'))).toBe(UNKNOWN_TIMESTAMP_LABEL);
   });
 });

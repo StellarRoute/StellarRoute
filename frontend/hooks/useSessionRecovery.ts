@@ -15,6 +15,24 @@ interface RecoveryState {
 const SESSION_CHECKPOINT_KEY = 'stellar_session_checkpoint';
 const SESSION_THRESHOLD_MS = 30000; // 30 seconds threshold for detecting sleep/wake
 
+function readCheckpoint(): SessionCheckpoint | null {
+  try {
+    const stored = sessionStorage.getItem(SESSION_CHECKPOINT_KEY);
+    if (!stored) return null;
+    return JSON.parse(stored) as SessionCheckpoint;
+  } catch {
+    return null;
+  }
+}
+
+function writeCheckpoint(checkpoint: SessionCheckpoint): void {
+  try {
+    sessionStorage.setItem(SESSION_CHECKPOINT_KEY, JSON.stringify(checkpoint));
+  } catch {
+    // Storage may be unavailable (privacy mode/quota). In-memory checkpoint remains active.
+  }
+}
+
 export function useSessionRecovery() {
   const [state, setState] = useState<RecoveryState>({
     isStale: false,
@@ -34,7 +52,7 @@ export function useSessionRecovery() {
       isRefresh,
     };
     lastCheckpointRef.current = checkpoint;
-    sessionStorage.setItem(SESSION_CHECKPOINT_KEY, JSON.stringify(checkpoint));
+    writeCheckpoint(checkpoint);
   }, []);
 
   // Check if session is stale based on time gap
@@ -54,15 +72,8 @@ export function useSessionRecovery() {
 
   // Initialize checkpoint from session storage
   useEffect(() => {
-    const stored = sessionStorage.getItem(SESSION_CHECKPOINT_KEY);
-    if (stored) {
-      try {
-        lastCheckpointRef.current = JSON.parse(stored);
-      } catch {
-        lastCheckpointRef.current = null;
-      }
-    }
-    
+    lastCheckpointRef.current = readCheckpoint();
+
     // Set initial checkpoint if none exists
     if (!lastCheckpointRef.current) {
       updateCheckpoint(false);
@@ -75,7 +86,7 @@ export function useSessionRecovery() {
     try {
       const formData = localStorage.getItem('stellar-route-trade-form');
       if (!formData) return false;
-      
+
       const parsed = JSON.parse(formData);
       return !!(parsed && (parsed.amount || parsed.fromToken || parsed.toToken));
     } catch {
@@ -89,7 +100,7 @@ export function useSessionRecovery() {
       if (document.visibilityState === 'visible') {
         const refreshType = checkSessionFreshness();
         const hasRecoverableContext = checkRecoverableContext();
-        
+
         if (refreshType && hasRecoverableContext) {
           setState({
             isStale: true,
@@ -116,7 +127,7 @@ export function useSessionRecovery() {
       if (event.persisted === false) {
         const refreshType = checkSessionFreshness();
         const hasRecoverableContext = checkRecoverableContext();
-        
+
         if (refreshType && hasRecoverableContext) {
           setState({
             isStale: true,

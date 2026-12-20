@@ -5,6 +5,7 @@ import { useWalletBalance } from './useWalletBalance';
 import { XLM_FEE_RESERVE } from '@/lib/stellar-reserves';
 
 const TEST_ADDRESS = 'GABCDEFGHIJKLMNOPWXYZ';
+const OTHER_ADDRESS = 'GOTHERADDRESS1234567890';
 
 function mockHorizonAccount(balances: Array<{ balance: string; asset_type: string; asset_code?: string; asset_issuer?: string }>) {
   return vi.fn(() =>
@@ -233,6 +234,138 @@ describe('useWalletBalance', () => {
 
     unmount();
     expect(global.fetch).toHaveBeenCalled();
+  });
+
+  it('discards the previous balance during a deferred account switch and ignores late responses', async () => {
+    let resolveFirst: (value: unknown) => void;
+    const firstPromise = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise(() => {});
+
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise) as typeof fetch;
+
+    const { result, rerender } = renderHook(
+      (props: { address: string }) =>
+        useWalletBalance({
+          address: props.address,
+          asset: 'native',
+          isConnected: true,
+          network: 'testnet',
+        }),
+      { initialProps: { address: TEST_ADDRESS } }
+    );
+
+    await act(async () => {
+      resolveFirst!({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            balances: [{ balance: '99.0000000', asset_type: 'native' }],
+          }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.balance).toBe('99.0000000');
+    });
+
+    rerender({ address: OTHER_ADDRESS });
+
+    expect(result.current.balance).toBeNull();
+    expect(result.current.spendableBalance).toBeNull();
+    expect(result.current.loading).toBe(true);
+  });
+
+  it('discards the previous balance during a deferred network switch', async () => {
+    let resolveFirst: (value: unknown) => void;
+    const firstPromise = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise(() => {});
+
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise) as typeof fetch;
+
+    const { result, rerender } = renderHook(
+      (props: { network: 'mainnet' | 'testnet' }) =>
+        useWalletBalance({
+          address: TEST_ADDRESS,
+          asset: 'native',
+          isConnected: true,
+          network: props.network,
+        }),
+      { initialProps: { network: 'testnet' as 'mainnet' | 'testnet' } }
+    );
+
+    await act(async () => {
+      resolveFirst!({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            balances: [{ balance: '12.0000000', asset_type: 'native' }],
+          }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.balance).toBe('12.0000000');
+    });
+
+    rerender({ network: 'mainnet' });
+
+    expect(result.current.balance).toBeNull();
+    expect(result.current.spendableBalance).toBeNull();
+    expect(result.current.loading).toBe(true);
+  });
+
+  it('discards the previous balance during a deferred asset switch', async () => {
+    let resolveFirst: (value: unknown) => void;
+    const firstPromise = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise(() => {});
+
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise) as typeof fetch;
+
+    const { result, rerender } = renderHook(
+      (props: { asset: string }) =>
+        useWalletBalance({
+          address: TEST_ADDRESS,
+          asset: props.asset,
+          isConnected: true,
+          network: 'testnet',
+        }),
+      { initialProps: { asset: 'native' } }
+    );
+
+    await act(async () => {
+      resolveFirst!({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            balances: [{ balance: '7.0000000', asset_type: 'native' }],
+          }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.balance).toBe('7.0000000');
+    });
+
+    rerender({ asset: 'USDC:GABC' });
+
+    expect(result.current.balance).toBeNull();
+    expect(result.current.spendableBalance).toBeNull();
+    expect(result.current.loading).toBe(true);
   });
 
   it('never returns hardcoded stub balance in production path', async () => {

@@ -1,53 +1,105 @@
-'use client';
+import { useEffect, useState } from 'react';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WalletNetwork } from '@/lib/wallet/types';
-import { getHorizonUrl } from '@/lib/network-endpoints';
 import { XLM_FEE_RESERVE } from '@/lib/stellar-reserves';
 
-interface HorizonBalanceLine {
+export interface UseWalletBalanceOptions {
+  address: string | null;
+  asset: string;
+  isConnected: boolean;
+  network: 'mainnet' | 'testnet';
+}
+
+export interface UseWalletBalanceResult {
+  balance: string | null;
+  spendableBalance: string | null;
+  loading: boolean;
+  error: Error | null;
+}
+
+interface HorizonBalance {
   balance: string;
   asset_type: string;
   asset_code?: string;
   asset_issuer?: string;
 }
 
-interface HorizonAccountResponse {
-  balances?: HorizonBalanceLine[];
-}
-
-interface WalletBalanceState {
+interface BalanceState {
+  key: string;
   balance: string | null;
   spendableBalance: string | null;
   loading: boolean;
   error: Error | null;
-  refetch: () => void;
 }
 
-const REFETCH_DEBOUNCE_MS = 1_500;
+function getHorizonUrl(network: 'mainnet' | 'testnet'): string {
+  return network === 'mainnet'
+    ? 'https://horizon.stellar.org'
+    : 'https://horizon-testnet.stellar.org';
+}
 
-function findAssetBalance(
-  balances: HorizonBalanceLine[],
+function getBalanceKey(
+  address: string | null,
   asset: string,
+  isConnected: boolean,
+  network: 'mainnet' | 'testnet'
 ): string {
-  if (asset === 'native') {
-    return balances.find((line) => line.asset_type === 'native')?.balance ?? '0';
+  return `${isConnected ? 'connected' : 'disconnected'}|${address ?? ''}|${network}|${asset}`;
+}
+
+function parseAsset(asset: string): { code: string; issuer: string } | null {
+  const separatorIndex = asset.indexOf(':');
+  if (separatorIndex === -1) {
+    return null;
   }
 
-  const [code, issuer] = asset.split(':');
-  if (!code || !issuer) return '0';
+  const code = asset.slice(0, separatorIndex);
+  const issuer = asset.slice(separatorIndex + 1);
+  if (!code || !issuer) {
+    return null;
+  }
 
-  return (
-    balances.find(
-      (line) => line.asset_code === code && line.asset_issuer === issuer,
-    )?.balance ?? '0'
-  );
+  return { code, issuer };
 }
 
-function formatSpendableNativeBalance(balance: string): string {
-  const value = Number.parseFloat(balance);
-  if (!Number.isFinite(value)) return '0';
-  return Math.max(0, value - XLM_FEE_RESERVE).toFixed(7);
+function findBalance(balances: HorizonBalance[], asset: string): string {
+  if (asset === 'native') {
+    const native = balances.find((entry) => entry.asset_type === 'native');
+    return native?.balance ?? '0';
+  }
+
+  const parsed = parseAsset(asset);
+  if (!parsed) {
+    return '0';
+  }
+
+  const token = balances.find(
+    (entry) =>
+      entry.asset_code === parsed.code && entry.asset_issuer === parsed.issuer
+  );
+  return token?.balance ?? '0';
+}
+
+function computeSpendableBalance(balance: string, asset: string): string {
+  if (asset !== 'native') {
+    return balance;
+  }
+
+  const numericBalance = Number(balance);
+  if (!Number.isFinite(numericBalance)) {
+    return balance;
+  }
+
+  return Math.max(0, numericBalance - XLM_FEE_RESERVE).toFixed(7);
+}
+
+function createEmptyState(key: string, loading: boolean): BalanceState {
+  return {
+    key,
+    balance: null,
+    spendableBalance: null,
+    loading,
+    error: null,
+  };
 }
 
 export function useWalletBalance({
@@ -55,81 +107,104 @@ export function useWalletBalance({
   asset,
   isConnected,
   network,
-}: {
-  address: string | null;
-  asset: string;
-  isConnected: boolean;
-  network: WalletNetwork | null;
-}): WalletBalanceState {
-  const [state, setState] = useState<Omit<WalletBalanceState, 'refetch'>>({
-    balance: null,
-    spendableBalance: null,
-    loading: false,
-    error: null,
-  });
+}: UseWalletBalanceOptions): UseWalletBalanceResult {
+  const key = getBalanceKey(address, asset, isConnected, network);
+  const shouldFetch = isConnected && Boolean(address);
 
-  const lastFetchAt = useRef(0);
-  const [fetchTick, setFetchTick] = useState(0);
-
-  const refetch = useCallback(() => {
-    const now = Date.now();
-    if (now - lastFetchAt.current < REFETCH_DEBOUNCE_MS) return;
-    setFetchTick((n) => n + 1);
-  }, []);
+  const [state, setState] = useState<BalanceState>(() =>
+    createEmptyState(key, shouldFetch)
+  );
 
   useEffect(() => {
-    if (!isConnected || !address) {
-      setState({
-        balance: null,
-        spendableBalance: null,
-        loading: false,
-        error: null,
-      });
+    if (!shouldFetch || !address) {
+      setState(createEmptyState(key, false));
       return;
     }
 
-    const horizonUrl = getHorizonUrl(network);
-
     const controller = new AbortController();
-    lastFetchAt.current = Date.now();
-    setState((previous) => ({ ...previous, loading: true, error: null }));
+    let active = true;
 
-    fetch(`${horizonUrl}/accounts/${encodeURIComponent(address)}`, {
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        // Unfunded accounts are normal on testnet — treat as zero balance.
-        if (response.status === 404) {
-          return { balances: [] } as HorizonAccountResponse;
+    setState(createEmptyState(key, true));
+
+    const loadBalance = async () => {
+      try {
+        const response = await fetch(
+          `${getHorizonUrl(network)}/accounts/${encodeURIComponent(address)}`,
+          { signal: controller.signal }
+        );
+
+        if (!active) {
+          return;
         }
+
+        if (response.status === 404) {
+          const zeroBalance = '0';
+          setState({
+            key,
+            balance: zeroBalance,
+            spendableBalance: computeSpendableBalance(zeroBalance, asset),
+            loading: false,
+            error: null,
+          });
+          return;
+        }
+
         if (!response.ok) {
           throw new Error('Unable to load wallet balance.');
         }
-        return (await response.json()) as HorizonAccountResponse;
-      })
-      .then((account) => {
-        if (controller.signal.aborted) return;
-        const balance = findAssetBalance(account.balances ?? [], asset);
+
+        const data = (await response.json()) as { balances?: HorizonBalance[] };
+        if (!active) {
+          return;
+        }
+
+        const balance = findBalance(data.balances ?? [], asset);
         setState({
+          key,
           balance,
-          spendableBalance:
-            asset === 'native' ? formatSpendableNativeBalance(balance) : balance,
+          spendableBalance: computeSpendableBalance(balance, asset),
           loading: false,
           error: null,
         });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+      } catch (error) {
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+
         setState({
+          key,
           balance: null,
           spendableBalance: null,
           loading: false,
-          error: error instanceof Error ? error : new Error(String(error)),
+          error:
+            error instanceof Error
+              ? error
+              : new Error('Unable to load wallet balance.'),
         });
-      });
+      }
+    };
 
-    return () => controller.abort();
-  }, [address, asset, isConnected, network, fetchTick]);
+    void loadBalance();
 
-  return useMemo(() => ({ ...state, refetch }), [state, refetch]);
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [address, asset, isConnected, key, network, shouldFetch]);
+
+  if (state.key !== key) {
+    return {
+      balance: null,
+      spendableBalance: null,
+      loading: shouldFetch,
+      error: null,
+    };
+  }
+
+  return {
+    balance: state.balance,
+    spendableBalance: state.spendableBalance,
+    loading: state.loading,
+    error: state.error,
+  };
 }

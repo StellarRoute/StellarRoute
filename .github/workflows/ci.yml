@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   # Lean Rust bootstrap gates only — not full workspace/all-targets CI.
   # Does not duplicate dependency-audit, gas-benchmarks, verify-contracts,

@@ -14,6 +14,9 @@ on:
       - "Cargo.toml"
       - ".github/workflows/docker-api.yml"
 
+permissions:
+  contents: read
+
 jobs:
   build-api-image:
     name: Build stellarroute-api image

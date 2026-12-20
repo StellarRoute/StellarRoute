@@ -9,6 +9,9 @@ on:
     # Run daily at 08:00 UTC to catch newly-published advisories
     - cron: '0 8 * * *'
 
+permissions:
+  contents: read
+
 jobs:
   cargo-audit:
     name: cargo audit (Rust)

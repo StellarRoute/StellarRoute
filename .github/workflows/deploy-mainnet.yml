@@ -17,6 +17,9 @@ env:
   RUST_BACKTRACE: 1
   STELLAR_NETWORK: mainnet
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Build & Deploy Contract

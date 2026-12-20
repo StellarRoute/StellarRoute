@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
   STELLAR_NETWORK: testnet
 
+permissions:
+  contents: read
+
 jobs:
   # Deploys the router and emits the committed-shape, non-secret artifact
   # (config/deployments/testnet.json). Opt-in per run; mainnet is never

@@ -5,11 +5,13 @@ import type { WalletNetwork } from '@/lib/wallet/types';
 import { getHorizonUrl } from '@/lib/network-endpoints';
 import { XLM_FEE_RESERVE } from '@/lib/stellar-reserves';
 
-interface HorizonBalanceLine {
+export interface HorizonBalanceLine {
   balance: string;
   asset_type: string;
   asset_code?: string;
   asset_issuer?: string;
+  selling_liabilities?: string;
+  buying_liabilities?: string;
 }
 
 interface HorizonAccountResponse {
@@ -25,29 +27,64 @@ interface WalletBalanceState {
 }
 
 const REFETCH_DEBOUNCE_MS = 1_500;
+const STROOP_DECIMALS = 7;
 
-function findAssetBalance(
+/** Parses a non-negative Stellar decimal amount into exact 7-decimal stroops. */
+export function parseStroops(raw: string | undefined | null): bigint | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const [wholePart, fracPart = ''] = trimmed.split('.');
+  const paddedFrac = fracPart.slice(0, STROOP_DECIMALS).padEnd(STROOP_DECIMALS, '0');
+  return BigInt(wholePart) * 10_000_000n + BigInt(paddedFrac);
+}
+
+/** Formats non-negative stroops into a fixed 7-decimal Stellar amount string. */
+export function formatStroops(stroops: bigint): string {
+  const clamped = stroops > 0n ? stroops : 0n;
+  const whole = clamped / 10_000_000n;
+  const frac = (clamped % 10_000_000n).toString().padStart(STROOP_DECIMALS, '0');
+  return `${whole}.${frac}`;
+}
+
+function findAssetLine(
   balances: HorizonBalanceLine[],
   asset: string,
-): string {
+): HorizonBalanceLine | undefined {
   if (asset === 'native') {
-    return balances.find((line) => line.asset_type === 'native')?.balance ?? '0';
+    return balances.find((line) => line.asset_type === 'native');
   }
 
   const [code, issuer] = asset.split(':');
-  if (!code || !issuer) return '0';
+  if (!code || !issuer) return undefined;
 
-  return (
-    balances.find(
-      (line) => line.asset_code === code && line.asset_issuer === issuer,
-    )?.balance ?? '0'
+  return balances.find(
+    (line) => line.asset_code === code && line.asset_issuer === issuer,
   );
 }
 
-function formatSpendableNativeBalance(balance: string): string {
-  const value = Number.parseFloat(balance);
-  if (!Number.isFinite(value)) return '0';
-  return Math.max(0, value - XLM_FEE_RESERVE).toFixed(7);
+/**
+ * Computes exact spendable balance by subtracting Horizon `selling_liabilities`
+ * (and `reserve`, e.g. native XLM fee reserve) in integer stroops, clamped at zero.
+ */
+export function computeSpendableBalance(
+  balance: string,
+  sellingLiabilities?: string,
+  reserve = 0,
+): string {
+  const totalStroops = parseStroops(balance);
+  if (totalStroops === null) return '0';
+
+  const sellingStroops = parseStroops(sellingLiabilities) ?? 0n;
+  const reserveStroops =
+    reserve > 0 ? (parseStroops(reserve.toFixed(STROOP_DECIMALS)) ?? 0n) : 0n;
+
+  if (sellingStroops === 0n && reserveStroops === 0n) {
+    return balance;
+  }
+
+  const remaining = totalStroops - sellingStroops - reserveStroops;
+  return formatStroops(remaining > 0n ? remaining : 0n);
 }
 
 export function useWalletBalance({
@@ -109,11 +146,16 @@ export function useWalletBalance({
       })
       .then((account) => {
         if (controller.signal.aborted) return;
-        const balance = findAssetBalance(account.balances ?? [], asset);
+        const line = findAssetLine(account.balances ?? [], asset);
+        const balance = line?.balance ?? '0';
+        const spendableBalance = computeSpendableBalance(
+          balance,
+          line?.selling_liabilities,
+          asset === 'native' ? XLM_FEE_RESERVE : 0,
+        );
         setState({
           balance,
-          spendableBalance:
-            asset === 'native' ? formatSpendableNativeBalance(balance) : balance,
+          spendableBalance,
           loading: false,
           error: null,
         });

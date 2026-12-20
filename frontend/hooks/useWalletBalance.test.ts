@@ -1,12 +1,12 @@
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useWalletBalance } from './useWalletBalance';
+import { computeSpendableBalance, useWalletBalance, type HorizonBalanceLine } from './useWalletBalance';
 import { XLM_FEE_RESERVE } from '@/lib/stellar-reserves';
 
 const TEST_ADDRESS = 'GABCDEFGHIJKLMNOPWXYZ';
 
-function mockHorizonAccount(balances: Array<{ balance: string; asset_type: string; asset_code?: string; asset_issuer?: string }>) {
+function mockHorizonAccount(balances: HorizonBalanceLine[]) {
   return vi.fn(() =>
     Promise.resolve({
       ok: true,
@@ -255,5 +255,121 @@ describe('useWalletBalance', () => {
 
     expect(result.current.balance).not.toBe('10000.0000000');
     expect(result.current.spendableBalance).not.toBe('10000.0000000');
+  });
+
+  it('subtracts Horizon selling_liabilities from issued asset spendableBalance while preserving total balance', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '250.5000000',
+        selling_liabilities: '75.2500000',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'mainnet',
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.balance).toBe('250.5000000');
+    expect(result.current.spendableBalance).toBe('175.2500000');
+  });
+
+  it('handles zero remaining spendable balance and clamps when liabilities exceed balance', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '100.0000000',
+        selling_liabilities: '100.0000000',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'testnet',
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.balance).toBe('100.0000000');
+    expect(result.current.spendableBalance).toBe('0.0000000');
+    expect(computeSpendableBalance('10.0000000', '25.0000000')).toBe('0.0000000');
+  });
+
+  it('preserves exact smallest unit (1 stroop / 0.0000001) without floating-point drift', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '1000000.0000001',
+        selling_liabilities: '1000000.0000000',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'testnet',
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.balance).toBe('1000000.0000001');
+    expect(result.current.spendableBalance).toBe('0.0000001');
+  });
+
+  it('subtracts both selling_liabilities and XLM fee reserve for native balances', async () => {
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '10.0000000',
+        selling_liabilities: '3.5000000',
+        asset_type: 'native',
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: 'native',
+        isConnected: true,
+        network: 'testnet',
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.balance).toBe('10.0000000');
+    expect(result.current.spendableBalance).toBe(
+      (10 - 3.5 - XLM_FEE_RESERVE).toFixed(7),
+    );
   });
 });

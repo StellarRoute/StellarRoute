@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool, Row};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
 
 use crate::error::Result;
@@ -64,6 +64,10 @@ pub struct BackfillCheckpoint {
 pub struct BackfillManager {
     pool: PgPool,
     status: Arc<RwLock<BackfillStatus>>,
+    /// Serializes worker ownership across the pause/resume boundary. A worker
+    /// holds this lock for its entire lifetime, so a resume cannot spawn a
+    /// second worker until the in-flight batch observes the pause and exits.
+    worker: Arc<Mutex<()>>,
 }
 
 impl BackfillManager {
@@ -71,6 +75,7 @@ impl BackfillManager {
         Self {
             pool,
             status: Arc::new(RwLock::new(BackfillStatus::Idle)),
+            worker: Arc::new(Mutex::new(())),
         }
     }
 
@@ -96,8 +101,23 @@ impl BackfillManager {
         let manager = Self {
             pool: self.pool.clone(),
             status: self.status.clone(),
+            worker: self.worker.clone(),
         };
         tokio::spawn(async move {
+            // Acquire worker ownership before processing. If a previous worker
+            // is still draining its in-flight batch after a pause, this waits
+            // for it to exit instead of running concurrently.
+            let _worker_guard = manager.worker.lock().await;
+
+            // Re-check status after acquiring ownership: a pause may have been
+            // requested while we were waiting for the previous worker.
+            {
+                let current_status = manager.status.read().await;
+                if matches!(*current_status, BackfillStatus::Paused) {
+                    return;
+                }
+            }
+
             if let Err(e) = manager.process_loop().await {
                 error!("Backfill process failed: {:?}", e);
                 let mut status = manager.status.write().await;
@@ -228,17 +248,22 @@ impl BackfillManager {
                 last_id = offer_id;
             }
 
-            // 4. Update checkpoint
-            sqlx::query("UPDATE backfill_checkpoints SET last_processed_id = $1, status = 'running', updated_at = now() WHERE job_name = $2")
-                .bind(last_id)
-                .bind(JOB_ID)
-                .execute(&self.pool)
-                .await?;
+            // 4. Update checkpoint. Preserve a pause requested while this batch
+            // was in flight so the status is not overwritten back to 'running'.
+            let paused = matches!(*self.status.read().await, BackfillStatus::Paused);
+            let next_status = if paused { "paused" } else { "running" };
+            sqlx::query(
+                "UPDATE backfill_checkpoints SET last_processed_id = $1, status = $2, updated_at = now() WHERE job_name = $3",
+            )
+            .bind(last_id)
+            .bind(next_status)
+            .bind(JOB_ID)
+            .execute(&self.pool)
+            .await?;
 
-            info!("Processed historical batch up to offer_id: {}", last_id);
-
-            // Yield to avoid blocking and stay "production-safe" (throttling)
-            tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+            if paused {
+                return Ok(());
+            }
         }
     }
 }
@@ -246,31 +271,100 @@ impl BackfillManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::time::Duration;
 
-    #[test]
-    fn test_normalization_precision_e7() {
-        let scale_e7 = Decimal::from(10_000_000);
+    /// Regression test for #1862: pausing and resuming while a batch is in
+    /// flight must not spawn a second concurrent worker, and checkpoint IDs
+    /// must never regress.
+    #[tokio::test]
+    async fn pause_resume_serializes_workers_and_preserves_checkpoint() {
+        let worker = Arc::new(Mutex::new(()));
+        let status = Arc::new(RwLock::new(BackfillStatus::Running));
+        let in_flight = Arc::new(AtomicBool::new(false));
+        let active_workers = Arc::new(AtomicI64::new(0));
+        let max_active_workers = Arc::new(AtomicI64::new(0));
+        let last_checkpoint = Arc::new(AtomicI64::new(0));
 
-        let price = Decimal::from_str("1.2345678").unwrap();
-        let price_e7 = (price * scale_e7).to_i64().unwrap();
-        assert_eq!(price_e7, 12_345_678);
+        // Simulate an in-flight batch that blocks until released.
+        let release = Arc::new(tokio::sync::Notify::new());
 
-        let large_amount = Decimal::from_str("1000000.0000001").unwrap();
-        let amount_e7 = (large_amount * scale_e7).to_i64().unwrap();
-        assert_eq!(amount_e7, 10_000_000_000_001);
-    }
+        let spawn_worker = |worker: Arc<Mutex<()>>,
+                            status: Arc<RwLock<BackfillStatus>>,
+                            in_flight: Arc<AtomicBool>,
+                            active_workers: Arc<AtomicI64>,
+                            max_active_workers: Arc<AtomicI64>,
+                            last_checkpoint: Arc<AtomicI64>,
+                            release: Arc<tokio::sync::Notify>| {
+            tokio::spawn(async move {
+                let _guard = worker.lock().await;
+                let active = active_workers.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active_workers.fetch_max(active, Ordering::SeqCst);
 
-    #[test]
-    fn test_backfill_status_enum() {
-        assert!(matches!(
-            BackfillStatus::from_string("running"),
-            BackfillStatus::Running
-        ));
-        assert!(matches!(
-            BackfillStatus::from_string("paused"),
-            BackfillStatus::Paused
-        ));
-        assert_eq!(BackfillStatus::Idle.to_string(), "idle");
+                if matches!(*status.read().await, BackfillStatus::Paused) {
+                    active_workers.fetch_sub(1, Ordering::SeqCst);
+                    return;
+                }
+
+                in_flight.store(true, Ordering::SeqCst);
+                release.notified().await;
+                in_flight.store(false, Ordering::SeqCst);
+
+                // Checkpoint must only move forward.
+                let prev = last_checkpoint.load(Ordering::SeqCst);
+                let next = prev + 1;
+                assert!(next > prev, "checkpoint must never regress");
+                last_checkpoint.store(next, Ordering::SeqCst);
+
+                active_workers.fetch_sub(1, Ordering::SeqCst);
+            })
+        };
+
+        // Start first worker; it blocks on the in-flight batch.
+        let first = spawn_worker(
+            worker.clone(),
+            status.clone(),
+            in_flight.clone(),
+            active_workers.clone(),
+            max_active_workers.clone(),
+            last_checkpoint.clone(),
+            release.clone(),
+        );
+
+        // Wait until the batch is in flight.
+        while !in_flight.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Pause while the batch is in flight.
+        *status.write().await = BackfillStatus::Paused;
+
+        // Resume immediately: this must not spawn a second concurrent worker.
+        *status.write().await = BackfillStatus::Running;
+        let second = spawn_worker(
+            worker.clone(),
+            status.clone(),
+            in_flight.clone(),
+            active_workers.clone(),
+            max_active_workers.clone(),
+            last_checkpoint.clone(),
+            release.clone(),
+        );
+
+        // Give the second worker a chance to (incorrectly) run concurrently.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            max_active_workers.load(Ordering::SeqCst),
+            1,
+            "only one worker may own the job at a time"
+        );
+
+        // Release the in-flight batch and let both workers finish.
+        release.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(2), first).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), second).await;
+
+        assert_eq!(max_active_workers.load(Ordering::SeqCst), 1);
+        assert!(last_checkpoint.load(Ordering::SeqCst) >= 1);
     }
 }

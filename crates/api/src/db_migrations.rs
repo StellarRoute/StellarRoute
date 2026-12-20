@@ -106,6 +106,11 @@ pub const API_MIGRATIONS: &[ApiMigrationSpec] = &[
         probe: SchemaProbe::TableExists("quote_purge_metrics"),
     },
     ApiMigrationSpec {
+        name: "0006_audit_log_export.sql",
+        sql: include_str!("../migrations/0006_audit_log_export.sql"),
+        probe: SchemaProbe::TableExists("audit_log_export_checkpoints"),
+    },
+    ApiMigrationSpec {
         name: "0011_contract_registry.sql",
         sql: include_str!("../migrations/0011_contract_registry.sql"),
         probe: SchemaProbe::TableExists("contract_registry"),
@@ -169,6 +174,11 @@ pub const API_MIGRATIONS: &[ApiMigrationSpec] = &[
         name: "0020_card_tables.sql",
         sql: include_str!("../migrations/0020_card_tables.sql"),
         probe: SchemaProbe::TableExists("card_applications"),
+    },
+    ApiMigrationSpec {
+        name: "0021_consumer_quote_expiration_webhooks.sql",
+        sql: include_str!("../migrations/0021_consumer_quote_expiration_webhooks.sql"),
+        probe: SchemaProbe::TableExists("consumer_quote_expiration_webhooks"),
     },
     ApiMigrationSpec {
         name: "20260730_cctp_review_fixes.sql",

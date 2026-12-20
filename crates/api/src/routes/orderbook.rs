@@ -483,18 +483,55 @@ async fn fetch_orderbook_side(
     .fetch_all(state.db.read_pool())
     .await?;
 
+    let raw: Vec<(String, String)> = rows
+        .into_iter()
+        .map(|row| {
+            let price_str: String = row.get("price");
+            let amount_str: String = row.get("amount");
+            (price_str, amount_str)
+        })
+        .collect();
+
+    Ok(aggregate_orderbook_levels(raw, is_asks))
+}
+
+/// Aggregate raw `(price, amount)` rows into orderbook levels with cumulative
+/// totals.
+///
+/// Rows whose price or amount cannot be parsed as positive finite numbers are
+/// skipped entirely: they contribute nothing to the aggregated levels, the
+/// available amounts, or the cumulative totals, and a warning records the
+/// skipped-row condition.
+fn aggregate_orderbook_levels(
+    rows: impl IntoIterator<Item = (String, String)>,
+    is_asks: bool,
+) -> Vec<OrderbookLevel> {
     // Aggregate by price level
     let mut levels: BTreeMap<String, (f64, f64)> = BTreeMap::new();
 
-    for row in rows {
-        let price_str: String = row.get("price");
-        let amount_str: String = row.get("amount");
-
-        let price_f64: f64 = price_str.parse().unwrap_or(0.0);
-        let amount_f64: f64 = amount_str.parse().unwrap_or(0.0);
+    for (price_str, amount_str) in rows {
+        let parsed = match (price_str.parse::<f64>(), amount_str.parse::<f64>()) {
+            (Ok(price_f64), Ok(amount_f64))
+                if price_f64.is_finite()
+                    && amount_f64.is_finite()
+                    && price_f64 > 0.0
+                    && amount_f64 > 0.0 =>
+            {
+                (price_f64, amount_f64)
+            }
+            _ => {
+                warn!(
+                    price = %price_str,
+                    amount = %amount_str,
+                    "Skipping malformed orderbook row (unparseable or non-positive price/amount)"
+                );
+                continue;
+            }
+        };
+        let (price_f64, amount_f64) = parsed;
 
         levels
-            .entry(price_str.clone())
+            .entry(price_str)
             .and_modify(|(_, total_amount)| *total_amount += amount_f64)
             .or_insert((price_f64, amount_f64));
     }
@@ -518,7 +555,7 @@ async fn fetch_orderbook_side(
         result.reverse();
     }
 
-    Ok(result)
+    result
 }
 
 /// Convert AssetPath to AssetInfo
@@ -588,5 +625,59 @@ mod tests {
         assert_eq!(s.ask.as_deref(), Some("0.1060000"));
         assert_eq!(s.midpoint.as_deref(), Some("0.1055000"));
         assert_eq!(s.spread_bps, Some(95));
+    }
+
+    #[test]
+    fn aggregation_skips_malformed_rows_and_keeps_valid_totals() {
+        // Valid rows plus malformed price/amount, non-positive, and
+        // non-finite rows. Only the two valid rows may contribute.
+        let rows = vec![
+            ("0.1000000".to_string(), "100.0".to_string()),
+            ("bad-price".to_string(), "10.0".to_string()),
+            ("0.2000000".to_string(), "not-a-number".to_string()),
+            ("0.3000000".to_string(), "5.0".to_string()),
+            ("0.0000000".to_string(), "7.0".to_string()),
+            ("-0.4000000".to_string(), "7.0".to_string()),
+            ("0.5000000".to_string(), "0.0".to_string()),
+            ("0.6000000".to_string(), "-8.0".to_string()),
+            ("NaN".to_string(), "1.0".to_string()),
+            ("0.7000000".to_string(), "inf".to_string()),
+        ];
+
+        let levels = aggregate_orderbook_levels(rows, true);
+
+        // Only the two valid rows produced levels.
+        assert_eq!(levels.len(), 2, "levels: {:?}", levels);
+        assert_eq!(levels[0].price, "0.1000000");
+        assert_eq!(levels[0].amount, "100.0000000");
+        // Cumulative total = 0.1 * 100 = 10
+        assert_eq!(levels[0].total, "10.0000000");
+        assert_eq!(levels[1].price, "0.3000000");
+        assert_eq!(levels[1].amount, "5.0000000");
+        // Cumulative total = 10 + 0.3 * 5 = 11.5 (malformed rows contribute nothing)
+        assert_eq!(levels[1].total, "11.5000000");
+    }
+
+    #[test]
+    fn aggregation_of_valid_rows_is_unchanged() {
+        let rows = vec![
+            ("0.1000000".to_string(), "100.0".to_string()),
+            ("0.1000000".to_string(), "50.0".to_string()),
+            ("0.2000000".to_string(), "25.0".to_string()),
+        ];
+
+        let asks = aggregate_orderbook_levels(rows.clone(), true);
+        assert_eq!(asks.len(), 2);
+        // Same price level aggregated: 100 + 50
+        assert_eq!(asks[0].amount, "150.0000000");
+        assert_eq!(asks[0].total, "15.0000000"); // 0.1 * 150
+        assert_eq!(asks[1].amount, "25.0000000");
+        assert_eq!(asks[1].total, "20.0000000"); // 15 + 0.2 * 25
+
+        // Bids are reversed (highest price first) — existing behavior.
+        let bids = aggregate_orderbook_levels(rows, false);
+        assert_eq!(bids.len(), 2);
+        assert_eq!(bids[0].price, "0.2000000");
+        assert_eq!(bids[1].price, "0.1000000");
     }
 }

@@ -103,8 +103,10 @@ mod tests {
 // global RateLimitLayer applied in Server::build_app, so agent traffic
 // shares the existing public rate-limit budget (AI-42).
 
+pub mod config;
 pub mod intents;
 pub mod tools;
 
+pub use config::AgentConfig;
 pub use intents::validate_intent;
 pub use tools::{list_agent_tools, AgentTool, AgentToolsResponse};

@@ -7,7 +7,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
-use crate::models::{AssetInfo, OrderbookLevel, OrderbookResponse, OrderbookSummary};
+use crate::models::{AssetInfo, OrderbookLevel, OrderbookResponse};
 
 const DEFAULT_COOLDOWN_SECONDS: u64 = 300;
 const DEFAULT_RETRY_DELAY_MS: u64 = 2000;
@@ -384,9 +384,6 @@ fn timestamp_from_orderbook(orderbook: &OrderbookResponse) -> Option<DateTime<Ut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::OrderbookSummary;
-
-    use crate::models::OrderbookSummary;
 
     fn orderbook(bids: Vec<(&str, &str)>, asks: Vec<(&str, &str)>) -> OrderbookResponse {
         use crate::models::OrderbookSummary;

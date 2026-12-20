@@ -4,7 +4,6 @@ pub mod activity;
 pub mod admin;
 pub mod admin_cache;
 pub mod agent;
-pub mod agent;
 pub mod assets;
 pub mod canary;
 pub mod card;

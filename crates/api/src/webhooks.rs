@@ -41,24 +41,10 @@ impl QuoteExpirationWebhookService {
         }
     }
 
-    async fn ensure_schema(&self) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS consumer_quote_expiration_webhooks (
-                consumer_id TEXT PRIMARY KEY,
-                webhook_url TEXT NOT NULL,
-                signing_secret TEXT NOT NULL,
-                enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-            "#,
-        )
-        .execute(&self.db)
-        .await?;
-
-        Ok(())
-    }
+    // NOTE: the `consumer_quote_expiration_webhooks` table is created by the
+    // SQLx migration `0021_consumer_quote_expiration_webhooks.sql` (registered
+    // in `crate::db_migrations::API_MIGRATIONS`), not at runtime. The service
+    // therefore needs no DDL privileges in production.
 
     pub async fn upsert_registration(
         &self,
@@ -67,8 +53,6 @@ impl QuoteExpirationWebhookService {
         signing_secret: &str,
         enabled: bool,
     ) -> Result<(), sqlx::Error> {
-        self.ensure_schema().await?;
-
         sqlx::query(
             r#"
             INSERT INTO consumer_quote_expiration_webhooks (
@@ -102,8 +86,6 @@ impl QuoteExpirationWebhookService {
         &self,
         consumer_id: &str,
     ) -> Result<Option<WebhookRegistration>, sqlx::Error> {
-        self.ensure_schema().await?;
-
         let row = sqlx::query(
             r#"
             SELECT consumer_id, webhook_url, signing_secret, enabled
@@ -124,8 +106,6 @@ impl QuoteExpirationWebhookService {
     }
 
     async fn list_enabled_registrations(&self) -> Result<Vec<WebhookRegistration>, sqlx::Error> {
-        self.ensure_schema().await?;
-
         let rows = sqlx::query(
             r#"
             SELECT consumer_id, webhook_url, signing_secret, enabled
@@ -339,5 +319,190 @@ impl QuoteExpirationWebhookService {
         tokio::spawn(async move {
             self.dispatch_to_all(payload).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIGRATION_SQL: &str =
+        include_str!("../migrations/0021_consumer_quote_expiration_webhooks.sql");
+
+    /// The migration must reproduce the former runtime DDL exactly: same
+    /// columns, nullability, primary key and defaults — no schema drift.
+    #[test]
+    fn migration_reproduces_former_runtime_table_definition() {
+        // Assembled at runtime so this file never contains the literal DDL
+        // checked by `webhook_service_contains_no_runtime_ddl` below.
+        let create_table = [
+            "CREATE",
+            " TABLE IF NOT EXISTS consumer_quote_expiration_webhooks",
+        ]
+        .join("");
+        assert!(
+            MIGRATION_SQL.contains(&create_table),
+            "migration must create consumer_quote_expiration_webhooks"
+        );
+        for expected in [
+            "consumer_id TEXT PRIMARY KEY",
+            "webhook_url TEXT NOT NULL",
+            "signing_secret TEXT NOT NULL",
+            "enabled BOOLEAN NOT NULL DEFAULT TRUE",
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+        ] {
+            assert!(
+                MIGRATION_SQL.contains(expected),
+                "migration omits schema fragment: {expected}"
+            );
+        }
+    }
+
+    /// Regression guard: no production runtime path in this module may execute
+    /// table-creation DDL — schema ownership lives in `migrations/`. Probe
+    /// strings are assembled at runtime so this test's own literals do not
+    /// trip the check.
+    #[test]
+    fn webhook_service_contains_no_runtime_ddl() {
+        let source = include_str!("webhooks.rs");
+        let create_table = ["CREATE", " TABLE"].join("");
+        assert!(
+            !source.contains(&create_table),
+            "webhooks.rs must not execute runtime DDL; schema lives in migrations/"
+        );
+        let probe = ["ensure", "_schema"].join("");
+        assert!(
+            !source.contains(&probe),
+            "runtime schema-bootstrap path should be removed"
+        );
+    }
+
+    /// Fresh-database integration test: run the migration registry against an
+    /// empty database, then register and read back a webhook. Verifies that
+    /// registration works with no runtime DDL.
+    #[tokio::test]
+    #[ignore = "Requires PostgreSQL via TEST_DATABASE_URL or DATABASE_URL"]
+    async fn fresh_migrated_database_supports_webhook_registration() {
+        let (admin_pool, db_name, pool) = setup_temp_pg("sr_webhooks").await;
+
+        // 1. Migrations alone must create the webhook table (no runtime DDL).
+        let report = crate::db_migrations::run_api_migrations(&pool)
+            .await
+            .expect("migrations apply on a fresh database");
+        assert!(
+            report
+                .applied
+                .iter()
+                .any(|m| m == "0021_consumer_quote_expiration_webhooks.sql"),
+            "webhook migration must be applied: {:?}",
+            report.applied
+        );
+
+        let table_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = 'public' AND table_name = 'consumer_quote_expiration_webhooks')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("probe table existence");
+        assert!(table_exists, "migration must create the webhook table");
+
+        // 2. Primary key constraint preserved from the former runtime DDL.
+        let pk_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint \
+             WHERE conrelid = 'consumer_quote_expiration_webhooks'::regclass \
+             AND contype = 'p')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("probe primary key");
+        assert!(pk_exists, "primary key constraint must be preserved");
+
+        // 3. Registration works against the freshly migrated database.
+        let service = QuoteExpirationWebhookService::new(pool.clone());
+        service
+            .upsert_registration("consumer-1", "https://example.com/hook", "secret-1", true)
+            .await
+            .expect("upsert_registration succeeds without runtime DDL");
+
+        let reg = service
+            .get_registration("consumer-1")
+            .await
+            .expect("get_registration succeeds")
+            .expect("registration must exist");
+        assert_eq!(reg.consumer_id, "consumer-1");
+        assert_eq!(reg.webhook_url, "https://example.com/hook");
+        assert_eq!(reg.signing_secret, "secret-1");
+        assert!(reg.enabled);
+
+        // 4. Re-registration still upserts (existing behavior preserved).
+        service
+            .upsert_registration("consumer-1", "https://example.com/hook2", "secret-2", false)
+            .await
+            .expect("upsert updates the existing row");
+        let updated = service
+            .get_registration("consumer-1")
+            .await
+            .expect("get after upsert")
+            .expect("registration must exist after update");
+        assert_eq!(updated.webhook_url, "https://example.com/hook2");
+        assert_eq!(updated.signing_secret, "secret-2");
+        assert!(!updated.enabled);
+
+        drop_temp_pg(admin_pool, &db_name, pool).await;
+    }
+
+    // -----------------------------------------------------------------------
+    // Temp-database helpers (mirrors `db_migrations` test infrastructure)
+    // -----------------------------------------------------------------------
+
+    fn replace_db_name(url: &str, db_name: &str) -> String {
+        let (without_query, query) = match url.split_once('?') {
+            Some((prefix, q)) => (prefix, Some(q)),
+            None => (url, None),
+        };
+        let slash_idx = without_query.rfind('/').expect("valid postgres URL");
+        let prefix = &without_query[..=slash_idx];
+        match query {
+            Some(q) => format!("{}{}?{}", prefix, db_name, q),
+            None => format!("{}{}", prefix, db_name),
+        }
+    }
+
+    async fn setup_temp_pg(prefix: &str) -> (PgPool, String, PgPool) {
+        let base_url = std::env::var("TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .expect("TEST_DATABASE_URL or DATABASE_URL required");
+        let admin_url = replace_db_name(&base_url, "postgres");
+        let admin_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&admin_url)
+            .await
+            .expect("connect admin db");
+        let db_name = format!("{}_{}", prefix, uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {}", db_name))
+            .execute(&admin_pool)
+            .await
+            .expect("create temp db");
+        let test_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(6)
+            .connect(&replace_db_name(&base_url, &db_name))
+            .await
+            .expect("connect temp db");
+        (admin_pool, db_name, test_pool)
+    }
+
+    async fn drop_temp_pg(admin_pool: PgPool, db_name: &str, test_pool: PgPool) {
+        test_pool.close().await;
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(db_name)
+        .execute(&admin_pool)
+        .await;
+        let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {}", db_name))
+            .execute(&admin_pool)
+            .await;
     }
 }

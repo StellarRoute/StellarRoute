@@ -21,7 +21,7 @@ jobs:
   deploy:
     name: Build & Deploy Contract
     runs-on: ubuntu-latest
-    if: ${{ vars.DEPLOY_MAINNET_ENABLED == 'true' || github.event.inputs.dry_run == 'true' }}
+    if: ${{ vars.DEPLOY_MAINNET_ENABLED == 'true' || inputs.dry_run == 'true' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -56,9 +56,11 @@ jobs:
 
       - name: Deploy to mainnet
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           SOROBAN_MAINNET_DEPLOYER_SECRET: ${{ secrets.SOROBAN_MAINNET_DEPLOYER_SECRET }}
         run: |
-          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
+          [[ "$DRY_RUN" == "true" || "$DRY_RUN" == "false" ]] || { echo "Invalid dry_run"; exit 1; }
+          if [[ "$DRY_RUN" == "true" ]]; then
             ./scripts/deploy.sh --network mainnet --dry-run
             exit 0
           fi
@@ -91,7 +93,7 @@ jobs:
           echo "| Field | Value |" >> "${GITHUB_STEP_SUMMARY}"
           echo "|-------|-------|" >> "${GITHUB_STEP_SUMMARY}"
           echo "| **Commit** | \`${{ github.sha }}\` |" >> "${GITHUB_STEP_SUMMARY}"
-          echo "| **Dry Run** | ${{ github.event.inputs.dry_run }} |" >> "${GITHUB_STEP_SUMMARY}"
+          echo "| **Dry Run** | ${DRY_RUN} |" >> "${GITHUB_STEP_SUMMARY}"
           if [[ -f config/deployment-mainnet.json ]]; then
             ROUTER_ID=$(jq -r '.contracts.router.contract_id // .contract_id // empty' config/deployment-mainnet.json)
             echo "| **Router ID** | \`${ROUTER_ID}\` |" >> "${GITHUB_STEP_SUMMARY}"
@@ -102,7 +104,7 @@ jobs:
           fi
 
       - name: Upload deployment artifact
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ inputs.dry_run != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: deployment-mainnet
@@ -121,7 +123,7 @@ jobs:
   skip-deploy:
     name: Mainnet Deployment Skipped
     runs-on: ubuntu-latest
-    if: ${{ vars.DEPLOY_MAINNET_ENABLED != 'true' && github.event.inputs.dry_run != 'true' }}
+    if: ${{ vars.DEPLOY_MAINNET_ENABLED != 'true' && inputs.dry_run != 'true' }}
     steps:
       - name: Notice
         run: |

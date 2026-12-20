@@ -20,15 +20,24 @@ jobs:
   smoke-tests:
     name: SLO Smoke Probes
     runs-on: ubuntu-latest
+    env:
+      BASE_URL: ${{ inputs.base_url || 'https://api.stellarroute.io' }}
+      VERBOSE: ${{ inputs.verbose }}
     steps:
+      - name: Validate inputs
+        run: |
+          [[ "$BASE_URL" =~ ^https?://[A-Za-z0-9.:/_?=&-]+$ ]] || { echo "Invalid base_url"; exit 1; }
+          [[ "$VERBOSE" == "true" || "$VERBOSE" == "false" ]] || { echo "Invalid verbose"; exit 1; }
       - uses: actions/checkout@v4
 
       - name: Run SLO smoke probes
         run: |
+          VERBOSE_FLAG=""
+          if [ "$VERBOSE" = "true" ]; then VERBOSE_FLAG="--verbose"; fi
           chmod +x scripts/slo-probe.sh
           ./scripts/slo-probe.sh \
-            --base-url "${{ github.event.inputs.base_url || 'https://api.stellarroute.io' }}" \
-            ${{ github.event.inputs.verbose == true && '--verbose' || '' }} \
+            --base-url "$BASE_URL" \
+            ${VERBOSE_FLAG} \
             --timeout 15
         shell: bash
 
@@ -36,13 +45,15 @@ jobs:
     name: SLO Load Probes
     runs-on: ubuntu-latest
     needs: smoke-tests
+    env:
+      BASE_URL: ${{ inputs.base_url || 'https://api.stellarroute.io' }}
     if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
       - name: Run SLO load probes
         run: |
-          BASE_URL="${{ github.event.inputs.base_url || 'https://api.stellarroute.io' }}"
+          [[ "$BASE_URL" =~ ^https?://[A-Za-z0-9.:/_?=&-]+$ ]] || { echo "Invalid base_url"; exit 1; }
           echo "Running load probes against $BASE_URL"
           # Load probe: 50 samples per test case with concurrency via xargs
           for pair in "XLM/USDC" "USDC/XLM" "XLM/EURC" "EURC/USDC"; do

@@ -46,11 +46,12 @@ jobs:
       # Exit code 0 = within threshold; exit code 1 = sustained divergence.
       - name: Run canary live quote comparison
         env:
-          CANARY_SR_BASE_URL: ${{ github.event.inputs.base_url || 'https://api.stellarroute.io' }}
+          CANARY_SR_BASE_URL: ${{ inputs.base_url || 'https://api.stellarroute.io' }}
+          CANARY_VERBOSE: ${{ inputs.verbose }}
           CANARY_ADMIN_TOKEN: ${{ secrets.STELLARROUTE_CANARY_ADMIN_TOKEN }}
         run: |
           VERBOSE_FLAG=""
-          if [ "${{ github.event.inputs.verbose }}" = "true" ]; then
+          if [ "$CANARY_VERBOSE" = "true" ]; then
             VERBOSE_FLAG="--verbose"
           fi
           python3 monitoring/canary-compare/canary_compare.py \

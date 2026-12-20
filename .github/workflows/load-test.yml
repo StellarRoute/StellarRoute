@@ -23,19 +23,33 @@ on:
 jobs:
   load-test:
     runs-on: ubuntu-latest
+    # Inputs are bound to env once; the shell never sees them interpolated
+    # into a script, which prevents script injection via workflow_dispatch.
+    env:
+      BASE_URL: ${{ inputs.base_url }}
+      VUS: ${{ inputs.vus }}
+      DURATION: ${{ inputs.duration }}
+      PAIRS: ${{ inputs.pairs }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          [[ "$BASE_URL" =~ ^https?://[A-Za-z0-9.:/_?=&-]+$ ]] || { echo "Invalid base_url"; exit 1; }
+          [[ "$VUS" =~ ^[0-9]+$ ]] || { echo "Invalid vus"; exit 1; }
+          [[ "$DURATION" =~ ^[0-9]+[smh]$ ]] || { echo "Invalid duration"; exit 1; }
+          [[ "$PAIRS" =~ ^[A-Z0-9/,]+$ ]] || { echo "Invalid pairs"; exit 1; }
 
       - name: Run k6 load test
         uses: grafana/k6-action@v0.3.1
         with:
           filename: scripts/load-test-quote-routes.k6.js
           flags: >-
-            -e BASE_URL=${{ github.event.inputs.base_url }}
-            -e VUS=${{ github.event.inputs.vus }}
-            -e DURATION=${{ github.event.inputs.duration }}
-            -e PAIRS=${{ github.event.inputs.pairs }}
+            -e BASE_URL=${{ env.BASE_URL }}
+            -e VUS=${{ env.VUS }}
+            -e DURATION=${{ env.DURATION }}
+            -e PAIRS=${{ env.PAIRS }}
 
       - name: Upload results artifact
         uses: actions/upload-artifact@v4

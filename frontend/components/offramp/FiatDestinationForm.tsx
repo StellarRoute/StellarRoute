@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
@@ -43,12 +43,14 @@ function BankSearchCombobox({
   // Raw input value — updates on every keystroke.
   const [inputValue, setInputValue] = useState(selectedBank?.name ?? '');
   const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   // Debounced query used to filter the list.
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Record<string, HTMLLIElement | null>>({});
 
   // Keep input display in sync when parent resets bankCode externally.
   useEffect(() => {
@@ -86,19 +88,94 @@ function BankSearchCombobox({
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [selectedBank]);
 
-  const filteredBanks =
-    debouncedQuery.trim() === ''
-      ? NIGERIAN_BANKS
-      : NIGERIAN_BANKS.filter((b) =>
-          b.name.toLowerCase().includes(debouncedQuery.toLowerCase()) ||
-          b.code.includes(debouncedQuery.trim())
-        );
+  const filteredBanks = useMemo(
+    () =>
+      debouncedQuery.trim() === ''
+        ? NIGERIAN_BANKS
+        : NIGERIAN_BANKS.filter(
+            (b) =>
+              b.name.toLowerCase().includes(debouncedQuery.toLowerCase()) ||
+              b.code.includes(debouncedQuery.trim()),
+          ),
+    [debouncedQuery],
+  );
+
+  // Keep activeIndex valid when the listbox closes or debounced results change.
+  useEffect(() => {
+    if (!isOpen || filteredBanks.length === 0) {
+      setActiveIndex(-1);
+      return;
+    }
+    setActiveIndex((prev) => {
+      if (prev < 0) return -1;
+      return prev >= filteredBanks.length ? filteredBanks.length - 1 : prev;
+    });
+  }, [isOpen, filteredBanks]);
+
+  const activeBank =
+    isOpen && activeIndex >= 0 && activeIndex < filteredBanks.length
+      ? filteredBanks[activeIndex]
+      : null;
+
+  useEffect(() => {
+    if (!activeBank) return;
+    optionRefs.current[activeBank.code]?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeBank]);
 
   const handleSelect = (code: string, name: string) => {
     onChange(code);
     setInputValue(name);
     setDebouncedQuery('');
     setIsOpen(false);
+    setActiveIndex(-1);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        setActiveIndex(filteredBanks.length > 0 ? 0 : -1);
+        return;
+      }
+      if (filteredBanks.length === 0) return;
+      setActiveIndex((prev) =>
+        prev < 0 || prev >= filteredBanks.length - 1 ? 0 : prev + 1,
+      );
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        setActiveIndex(filteredBanks.length > 0 ? filteredBanks.length - 1 : -1);
+        return;
+      }
+      if (filteredBanks.length === 0) return;
+      setActiveIndex((prev) =>
+        prev <= 0 ? filteredBanks.length - 1 : prev - 1,
+      );
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      if (activeBank) {
+        e.preventDefault();
+        handleSelect(activeBank.code, activeBank.name);
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (isOpen) {
+        e.preventDefault();
+        setIsOpen(false);
+        setActiveIndex(-1);
+        setDebouncedQuery('');
+        setInputValue(selectedBank?.name ?? '');
+      }
+    }
   };
 
   return (
@@ -114,12 +191,16 @@ function BankSearchCombobox({
           aria-expanded={isOpen}
           aria-autocomplete="list"
           aria-controls="offramp-bank-listbox"
+          aria-activedescendant={
+            activeBank ? `offramp-bank-option-${activeBank.code}` : undefined
+          }
           aria-label="Search for your bank"
           autoComplete="off"
           placeholder="Search bank name or code…"
           value={inputValue}
           onChange={(e) => handleInputChange(e.target.value)}
           onFocus={() => setIsOpen(true)}
+          onKeyDown={handleKeyDown}
           className={cn(
             'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2',
             'pl-9 pr-9 text-sm ring-offset-background',
@@ -151,28 +232,38 @@ function BankSearchCombobox({
               No banks match &ldquo;{debouncedQuery}&rdquo;
             </li>
           ) : (
-            filteredBanks.map((bank) => (
-              <li
-                key={bank.code}
-                role="option"
-                aria-selected={bank.code === value}
-                onClick={() => handleSelect(bank.code, bank.name)}
-                className={cn(
-                  'flex cursor-pointer items-center justify-between px-3 py-2 text-sm',
-                  'hover:bg-accent hover:text-accent-foreground',
-                  bank.code === value && 'bg-accent/50 font-medium',
-                )}
-                data-testid={`offramp-bank-option-${bank.code}`}
-              >
-                <span>{bank.name}</span>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {bank.code}
-                  {bank.code === value && (
-                    <Check className="ml-1 inline h-3 w-3 text-primary" aria-hidden />
+            filteredBanks.map((bank, idx) => {
+              const isActive = idx === activeIndex;
+              return (
+                <li
+                  key={bank.code}
+                  id={`offramp-bank-option-${bank.code}`}
+                  ref={(el) => {
+                    optionRefs.current[bank.code] = el;
+                  }}
+                  role="option"
+                  aria-selected={bank.code === value}
+                  data-active={isActive ? 'true' : undefined}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => handleSelect(bank.code, bank.name)}
+                  className={cn(
+                    'flex cursor-pointer items-center justify-between px-3 py-2 text-sm',
+                    'hover:bg-accent hover:text-accent-foreground',
+                    isActive && 'bg-accent text-accent-foreground',
+                    bank.code === value && 'bg-accent/50 font-medium',
                   )}
-                </span>
-              </li>
-            ))
+                  data-testid={`offramp-bank-option-${bank.code}`}
+                >
+                  <span>{bank.name}</span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {bank.code}
+                    {bank.code === value && (
+                      <Check className="ml-1 inline h-3 w-3 text-primary" aria-hidden />
+                    )}
+                  </span>
+                </li>
+              );
+            })
           )}
         </ul>
       )}

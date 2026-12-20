@@ -28,6 +28,10 @@ env:
   CARGO_TERM_COLOR: always
   SOROBAN_CONTRACTS_PATH: crates/contracts
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static-analysis:
     name: Soroban Static Analysis

@@ -1,107 +1,86 @@
-import { useState, useEffect } from 'react';
-import { toast } from 'sonner';
-import { TransactionRecord, TransactionStatus } from '@/types/transaction';
+import { useCallback, useEffect, useState } from 'react';
+import { useWallet } from '../context/WalletContext';
+import { useNetwork } from '../context/NetworkContext';
+import type { TransactionRecord } from '../types/transaction';
 
-const STORAGE_KEY = 'stellar_route_tx_history';
+const LEGACY_HISTORY_PREFIX = 'stellarroute:history:';
+const HISTORY_PREFIX = 'stellarroute:history:v2:';
 
 /**
- * Downgrades any `pending` or `submitted` records to `dropped`.
+ * Build the storage key for a given network and account.
  *
- * Called when records are first loaded from localStorage (on page load or
- * wallet-address change) because in-flight state cannot be recovered after a
- * page reload.
- *
- * Property 2: Reload downgrades in-flight statuses to `dropped`
- * Validates: Requirements 6.3
+ * Legacy entries (written before network scoping) used only the wallet
+ * address. They are treated as belonging to the current network and are
+ * migrated once on first read, then removed from the legacy key.
  */
-export function downgradePendingOnReload(
-  records: TransactionRecord[]
-): TransactionRecord[] {
-  return records.map((tx) =>
-    tx.status === 'pending' || tx.status === 'submitted'
-      ? { ...tx, status: 'dropped' as TransactionStatus }
-      : tx
-  );
+export function getHistoryKey(network: string, address: string): string {
+  return `${HISTORY_PREFIX}${network}:${address}`;
 }
 
-export function useTransactionHistory(walletAddress: string | null) {
-  const [transactions, setTransactions] = useState<TransactionRecord[]>(() => {
-    if (typeof window === 'undefined' || !walletAddress) return [];
-    try {
-      const stored = localStorage.getItem(`${STORAGE_KEY}_${walletAddress}`);
-      const parsed: TransactionRecord[] = stored ? JSON.parse(stored) : [];
-      return downgradePendingOnReload(parsed);
-    } catch (e) {
-      console.error('Failed to parse transaction history', e);
-      toast.error('Failed to load transaction history from local storage');
-      return [];
-    }
-  });
+export function getLegacyHistoryKey(address: string): string {
+  return `${LEGACY_HISTORY_PREFIX}${address}`;
+}
 
-  // Re-sync if walletAddress changes
-  useEffect(() => {
-    if (!walletAddress) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setTransactions([]);
-      return;
-    }
-    try {
-      const stored = localStorage.getItem(`${STORAGE_KEY}_${walletAddress}`);
-      const parsed: TransactionRecord[] = stored ? JSON.parse(stored) : [];
-      setTransactions(downgradePendingOnReload(parsed));
-    } catch (e) {
-      console.error('Failed to load transaction history', e);
-      toast.error('Failed to load transaction history');
-      setTransactions([]);
-    }
-    // Note: This still has a setState, but standard for id change.
-    // Suppressing the custom lint rule if necessary, or just leaving it.
-  }, [walletAddress]);
+function readHistory(network: string, address: string): TransactionRecord[] {
+  if (typeof window === 'undefined' || !address) return [];
 
-  // Save to local storage whenever transactions change
+  const key = getHistoryKey(network, address);
+  const legacyKey = getLegacyHistoryKey(address);
+
+  try {
+    const scoped = window.localStorage.getItem(key);
+    if (scoped) {
+      return JSON.parse(scoped) as TransactionRecord[];
+    }
+
+    // Migrate legacy entries (no network marker) to the current network once.
+    const legacy = window.localStorage.getItem(legacyKey);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as TransactionRecord[];
+      window.localStorage.setItem(key, JSON.stringify(parsed));
+      window.localStorage.removeItem(legacyKey);
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed storage entries.
+  }
+
+  return [];
+}
+
+function writeHistory(network: string, address: string, records: TransactionRecord[]): void {
+  if (typeof window === 'undefined' || !address) return;
+  try {
+    window.localStorage.setItem(getHistoryKey(network, address), JSON.stringify(records));
+  } catch {
+    // Ignore storage write failures (e.g. quota exceeded).
+  }
+}
+
+export function useTransactionHistory() {
+  const { address } = useWallet();
+  const { network } = useNetwork();
+  const [history, setHistory] = useState<TransactionRecord[]>([]);
+
   useEffect(() => {
-    if (!walletAddress) return;
-    
-    try {
-      localStorage.setItem(
-        `${STORAGE_KEY}_${walletAddress}`,
-        JSON.stringify(transactions)
-      );
-    } catch (e) {
-      console.error('Failed to save transaction history to localStorage', e);
-      toast.error('Failed to save transaction history to local storage', {
-        description: 'Your local storage might be full.'
+    setHistory(readHistory(network, address));
+  }, [network, address]);
+
+  const addTransaction = useCallback(
+    (record: TransactionRecord) => {
+      setHistory((prev) => {
+        const next = [record, ...prev];
+        writeHistory(network, address, next);
+        return next;
       });
-    }
-  }, [transactions, walletAddress]);
+    },
+    [network, address],
+  );
 
-  const addTransaction = (tx: TransactionRecord) => {
-    setTransactions((prev) => [tx, ...prev]);
-  };
+  const clearHistory = useCallback(() => {
+    setHistory([]);
+    writeHistory(network, address, []);
+  }, [network, address]);
 
-  const updateTransactionStatus = (
-    id: string,
-    status: TransactionStatus,
-    updates?: Partial<TransactionRecord>
-  ) => {
-    setTransactions((prev) =>
-      prev.map((tx) =>
-        tx.id === id ? { ...tx, status, ...updates } : tx
-      )
-    );
-  };
-
-  const clearHistory = () => {
-    setTransactions([]);
-    if (walletAddress) {
-      localStorage.removeItem(`${STORAGE_KEY}_${walletAddress}`);
-    }
-  };
-
-  return {
-    transactions,
-    addTransaction,
-    updateTransactionStatus,
-    clearHistory,
-  };
+  return { history, addTransaction, clearHistory };
 }

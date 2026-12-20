@@ -34,6 +34,81 @@ describe('offramp quote preview', () => {
       buildOfframpQuotePreview({ asset, amount: '-1', mode: 'direct' }),
     ).toBeNull();
   });
+
+  it('enforces swap decimal rules across Stellar and EVM source assets', () => {
+    const stellarUsdc = findOfframpSource('stellar-usdc')!;
+    const stellarXlm = findOfframpSource('stellar-xlm')!;
+    const ethUsdc = findOfframpSource('eth-usdc')!;
+    const baseUsdc = findOfframpSource('base-usdc')!;
+
+    // Plain 7-decimal amounts succeed on Stellar (7 decimals) but fail on EVM (6 decimals)
+    expect(
+      buildOfframpQuotePreview({
+        asset: stellarUsdc,
+        amount: '100.1234567',
+        mode: 'direct',
+      }),
+    ).not.toBeNull();
+    expect(
+      buildOfframpQuotePreview({
+        asset: stellarXlm,
+        amount: '100.1234567',
+        mode: 'bridge',
+      }),
+    ).not.toBeNull();
+    expect(
+      buildOfframpQuotePreview({
+        asset: ethUsdc,
+        amount: '100.1234567',
+        mode: 'bridge',
+      }),
+    ).toBeNull();
+    expect(
+      buildOfframpQuotePreview({
+        asset: baseUsdc,
+        amount: '100.1234567',
+        mode: 'bridge',
+      }),
+    ).toBeNull();
+
+    // Over-precision on Stellar (8 decimals) fails
+    expect(
+      buildOfframpQuotePreview({
+        asset: stellarUsdc,
+        amount: '100.12345678',
+        mode: 'direct',
+      }),
+    ).toBeNull();
+
+    // Whitespace is normalized on both Stellar and EVM
+    expect(
+      buildOfframpQuotePreview({
+        asset: stellarUsdc,
+        amount: '  100.25  ',
+        mode: 'direct',
+      }),
+    ).not.toBeNull();
+    expect(
+      buildOfframpQuotePreview({
+        asset: ethUsdc,
+        amount: ' 1 000.50 ',
+        mode: 'bridge',
+      }),
+    ).not.toBeNull();
+
+    // Exponent notation is rejected on both Stellar and EVM
+    for (const asset of [stellarUsdc, stellarXlm, ethUsdc, baseUsdc]) {
+      for (const badAmount of ['1e2', '1E-3', '2e+4']) {
+        expect(
+          buildOfframpQuotePreview({
+            asset,
+            amount: badAmount,
+            mode: asset.isStellarUsdc ? 'direct' : 'bridge',
+          }),
+        ).toBeNull();
+      }
+    }
+  });
 });
 
 describe('offramp route steps', () => {

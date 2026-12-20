@@ -309,4 +309,113 @@ describe('useSessionRecovery', () => {
       expect(checkpoint2.timestamp).toBeGreaterThan(checkpoint1.timestamp);
     });
   });
+
+  describe('storage unavailability resilience (#1844)', () => {
+    it('stays usable and triggers visibility recovery when sessionStorage.getItem throws', () => {
+      localStorage.setItem(
+        'stellar-route-trade-form',
+        JSON.stringify({ amount: '50', fromToken: 'native', toToken: 'USDC:GQUOTE' }),
+      );
+
+      const getItemSpy = vi
+        .spyOn(Storage.prototype, 'getItem')
+        .mockImplementation(function (this: Storage, key: string) {
+          if (this === sessionStorage) {
+            throw new DOMException('SecurityError: sessionStorage blocked', 'SecurityError');
+          }
+          return key === 'stellar-route-trade-form'
+            ? JSON.stringify({ amount: '50', fromToken: 'native', toToken: 'USDC:GQUOTE' })
+            : null;
+        });
+      const removeDocListenerSpy = vi.spyOn(document, 'removeEventListener');
+      const removeWinListenerSpy = vi.spyOn(window, 'removeEventListener');
+
+      const { result, unmount } = renderHook(() => useSessionRecovery());
+
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(35000);
+      });
+
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(result.current.isStale).toBe(true);
+      expect(result.current.refreshType).toBe('sleep');
+      expect(result.current.hasRecoverableContext).toBe(true);
+
+      act(() => {
+        result.current.completeRecovery();
+      });
+      expect(result.current.isStale).toBe(false);
+
+      unmount();
+      expect(removeDocListenerSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      expect(removeWinListenerSpy).toHaveBeenCalledWith('pageshow', expect.any(Function));
+
+      getItemSpy.mockRestore();
+      removeDocListenerSpy.mockRestore();
+      removeWinListenerSpy.mockRestore();
+    });
+
+    it('keeps in-memory checkpoint active and cleans up listeners when sessionStorage.setItem throws', () => {
+      localStorage.setItem(
+        'stellar-route-trade-form',
+        JSON.stringify({ amount: '25', fromToken: 'native', toToken: 'USDC:GQUOTE' }),
+      );
+
+      const setItemSpy = vi
+        .spyOn(Storage.prototype, 'setItem')
+        .mockImplementation(function (this: Storage) {
+          if (this === sessionStorage) {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+          }
+        });
+      const removeDocListenerSpy = vi.spyOn(document, 'removeEventListener');
+      const removeWinListenerSpy = vi.spyOn(window, 'removeEventListener');
+
+      const { result, unmount } = renderHook(() => useSessionRecovery());
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(35000);
+      });
+
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(result.current.isStale).toBe(true);
+      expect(result.current.refreshType).toBe('sleep');
+      expect(result.current.hasRecoverableContext).toBe(true);
+
+      act(() => {
+        result.current.dismissRecovery();
+      });
+      expect(result.current.isStale).toBe(false);
+
+      unmount();
+      expect(removeDocListenerSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      expect(removeWinListenerSpy).toHaveBeenCalledWith('pageshow', expect.any(Function));
+
+      setItemSpy.mockRestore();
+      removeDocListenerSpy.mockRestore();
+      removeWinListenerSpy.mockRestore();
+    });
+  });
 });

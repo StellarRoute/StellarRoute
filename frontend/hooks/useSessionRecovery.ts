@@ -15,6 +15,37 @@ interface RecoveryState {
 const SESSION_CHECKPOINT_KEY = 'stellar_session_checkpoint';
 const SESSION_THRESHOLD_MS = 30000; // 30 seconds threshold for detecting sleep/wake
 
+function readSessionCheckpoint(): SessionCheckpoint | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const stored = sessionStorage.getItem(SESSION_CHECKPOINT_KEY);
+    if (!stored) return null;
+    const parsed = JSON.parse(stored) as Partial<SessionCheckpoint> | null;
+    if (
+      parsed &&
+      typeof parsed.timestamp === 'number' &&
+      Number.isFinite(parsed.timestamp)
+    ) {
+      return {
+        timestamp: parsed.timestamp,
+        isRefresh: Boolean(parsed.isRefresh),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCheckpoint(checkpoint: SessionCheckpoint): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.setItem(SESSION_CHECKPOINT_KEY, JSON.stringify(checkpoint));
+  } catch {
+    // Storage may be blocked by privacy settings or quota limits; in-memory checkpoint remains active.
+  }
+}
+
 export function useSessionRecovery() {
   const [state, setState] = useState<RecoveryState>({
     isStale: false,
@@ -34,7 +65,7 @@ export function useSessionRecovery() {
       isRefresh,
     };
     lastCheckpointRef.current = checkpoint;
-    sessionStorage.setItem(SESSION_CHECKPOINT_KEY, JSON.stringify(checkpoint));
+    writeSessionCheckpoint(checkpoint);
   }, []);
 
   // Check if session is stale based on time gap
@@ -54,15 +85,8 @@ export function useSessionRecovery() {
 
   // Initialize checkpoint from session storage
   useEffect(() => {
-    const stored = sessionStorage.getItem(SESSION_CHECKPOINT_KEY);
-    if (stored) {
-      try {
-        lastCheckpointRef.current = JSON.parse(stored);
-      } catch {
-        lastCheckpointRef.current = null;
-      }
-    }
-    
+    lastCheckpointRef.current = readSessionCheckpoint();
+
     // Set initial checkpoint if none exists
     if (!lastCheckpointRef.current) {
       updateCheckpoint(false);

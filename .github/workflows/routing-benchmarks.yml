@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  pathfinding-latency-gate:
     name: Pathfinding Latency Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # ~2x p95 of recent runs; prevents hung jobs
 
     steps:
       - name: Checkout code

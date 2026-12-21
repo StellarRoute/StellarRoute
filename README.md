@@ -500,3 +500,6 @@ This project is part of the **Stellar open-source ecosystem** and actively parti
 
 <!-- handsoff-issue-1806 -->
 - #1806: [contracts] SC-06 Contract tests for set_whitelist and update_known_price admin gating
+
+<!-- handsoff-issue-1807 -->
+- #1807: [contracts] SC-07 Contract tests for estimate_resources across 1–4 hop routes

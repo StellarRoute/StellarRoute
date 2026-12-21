@@ -219,163 +219,140 @@ pub fn migrate_to_multisig(
     if storage::is_multisig(e) {
         return Err(ContractError::AlreadyInitialized);
     }
-
-    init_governance(e, signers.clone(), threshold, proposal_ttl, guardian)?;
-    storage::set_multisig(e);
-
-    events::governance_migrated(e, admin, signers.len(), threshold);
-    extend_instance_ttl(e);
+    init_governance(e, signers, threshold, proposal_ttl, guardian)?;
+    storage::set_multisig(e, true);
     Ok(())
 }
 
-/// Create a new governance proposal. Returns the proposal ID.
-pub fn propose(e: &Env, signer: Address, action: ProposalAction) -> Result<u64, ContractError> {
-    signer.require_auth();
+/// Guardian-only emergency pause.
+///
+/// The configured guardian may pause the contract immediately without a
+/// multi-sig proposal. Unpausing still requires a full governance proposal.
+pub fn guardian_pause(e: &Env, guardian: Address) -> Result<(), ContractError> {
+    guardian.require_auth();
+    let configured = storage::get_guardian(e).ok_or(ContractError::Unauthorized)?;
+    if configured != guardian {
+        return Err(ContractError::Unauthorized);
+    }
+    e.storage().instance().set(&StorageKey::Paused, &true);
+    events::paused(e);
+    Ok(())
+}
+
+/// Create a new governance proposal. The proposer's approval is recorded.
+pub fn propose(
+    e: &Env,
+    proposer: Address,
+    action: ProposalAction,
+) -> Result<u64, ContractError> {
+    proposer.require_auth();
     let config = storage::get_governance(e);
-    if !is_signer(&config, &signer) {
+    if !is_signer(&config, &proposer) {
         return Err(ContractError::Unauthorized);
     }
 
-    let id = storage::next_proposal_id(e);
-    let now = e.ledger().sequence() as u64;
-    let mut approvals = Vec::new(e);
-    approvals.push_back(signer.clone());
+    let id = storage::get_next_proposal_id(e);
+    storage::set_next_proposal_id(e, id + 1);
 
+    let mut approvals = Vec::new(e);
+    approvals.push_back(proposer.clone());
+
+    let now = e.ledger().timestamp();
     let proposal = Proposal {
         id,
-        action: action.clone(),
-        proposer: signer.clone(),
+        proposer: proposer.clone(),
+        action,
         approvals,
         created_at: now,
-        expires_at: now.saturating_add(config.proposal_ttl),
+        expires_at: now + config.proposal_ttl,
         executed: false,
+        cancelled: false,
     };
-    storage::save_proposal(e, &proposal);
-
-    events::proposal_created(e, id, signer, action);
+    storage::set_proposal(e, &proposal);
+    extend_instance_ttl(e);
+    events::proposal_created(e, id, proposer);
 
     // Auto-execute if threshold is 1.
-    if config.threshold == 1 {
-        execute_proposal(e, id)?;
+    if config.threshold <= 1 {
+        execute(e, id)?;
     }
 
-    extend_instance_ttl(e);
     Ok(id)
 }
 
-/// Approve an existing proposal. Auto-executes when approval count meets threshold.
-pub fn approve(e: &Env, signer: Address, proposal_id: u64) -> Result<(), ContractError> {
-    signer.require_auth();
+/// Approve an existing proposal. Auto-executes when threshold is reached.
+pub fn approve(e: &Env, approver: Address, proposal_id: u64) -> Result<(), ContractError> {
+    approver.require_auth();
     let config = storage::get_governance(e);
-    if !is_signer(&config, &signer) {
+    if !is_signer(&config, &approver) {
         return Err(ContractError::Unauthorized);
     }
 
-    let mut proposal =
-        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
-
+    let mut proposal = storage::get_proposal(e, proposal_id)?;
     if proposal.executed {
-        return Err(ContractError::ProposalAlreadyExecuted);
+        return Err(ContractError::AlreadyExecuted);
     }
-    if e.ledger().sequence() as u64 > proposal.expires_at {
+    if proposal.cancelled {
+        return Err(ContractError::ProposalCancelled);
+    }
+    if e.ledger().timestamp() > proposal.expires_at {
         return Err(ContractError::ProposalExpired);
     }
-    if has_approved(&proposal, &signer) {
+    if has_approved(&proposal, &approver) {
         return Err(ContractError::AlreadyApproved);
     }
 
-    proposal.approvals.push_back(signer.clone());
-    let approval_count = proposal.approvals.len();
-    storage::save_proposal(e, &proposal);
+    proposal.approvals.push_back(approver.clone());
+    storage::set_proposal(e, &proposal);
+    events::proposal_approved(e, proposal_id, approver);
 
-    events::proposal_approved(e, proposal_id, signer, approval_count);
-
-    if approval_count >= config.threshold {
-        execute_proposal(e, proposal_id)?;
+    if proposal.approvals.len() >= config.threshold {
+        execute(e, proposal_id)?;
     }
 
-    extend_instance_ttl(e);
     Ok(())
 }
 
-/// Manually trigger execution of a proposal that has met the approval threshold.
-pub fn execute_proposal(e: &Env, proposal_id: u64) -> Result<(), ContractError> {
+/// Execute a proposal once the approval threshold has been met.
+pub fn execute(e: &Env, proposal_id: u64) -> Result<(), ContractError> {
     let config = storage::get_governance(e);
-    let mut proposal =
-        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
+    let mut proposal = storage::get_proposal(e, proposal_id)?;
 
     if proposal.executed {
-        return Err(ContractError::ProposalAlreadyExecuted);
+        return Err(ContractError::AlreadyExecuted);
     }
-    if e.ledger().sequence() as u64 > proposal.expires_at {
+    if proposal.cancelled {
+        return Err(ContractError::ProposalCancelled);
+    }
+    if e.ledger().timestamp() > proposal.expires_at {
         return Err(ContractError::ProposalExpired);
     }
     if proposal.approvals.len() < config.threshold {
         return Err(ContractError::ThresholdNotMet);
     }
 
+    dispatch_action(e, proposal.action.clone())?;
     proposal.executed = true;
-    storage::save_proposal(e, &proposal);
-
-    dispatch_action(e, proposal.action)?;
-
+    storage::set_proposal(e, &proposal);
     events::proposal_executed(e, proposal_id);
-    extend_instance_ttl(e);
     Ok(())
 }
 
-/// Cancel a proposal. Callable by the original proposer or by any signer when
-/// a majority wishes to cancel (approvals of cancel intent are not tracked —
-/// for simplicity the contract accepts a single signer cancel and relies on
-/// social consensus; on-chain majority-cancel can be implemented as a
-/// CancelProposal proposal action in a future iteration).
-pub fn cancel(e: &Env, signer: Address, proposal_id: u64) -> Result<(), ContractError> {
-    signer.require_auth();
-    let config = storage::get_governance(e);
-
-    let mut proposal =
-        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
-
+/// Cancel a proposal. Only the original proposer may cancel.
+pub fn cancel(e: &Env, caller: Address, proposal_id: u64) -> Result<(), ContractError> {
+    caller.require_auth();
+    let mut proposal = storage::get_proposal(e, proposal_id)?;
     if proposal.executed {
-        return Err(ContractError::ProposalAlreadyExecuted);
+        return Err(ContractError::AlreadyExecuted);
     }
-
-    // Allow: original proposer OR any authorized signer.
-    if proposal.proposer != signer && !is_signer(&config, &signer) {
+    if proposal.cancelled {
+        return Err(ContractError::ProposalCancelled);
+    }
+    if proposal.proposer != caller {
         return Err(ContractError::Unauthorized);
     }
-
-    proposal.executed = true; // Mark done so it cannot be executed later.
-    storage::save_proposal(e, &proposal);
-
-    events::proposal_cancelled(e, proposal_id, signer);
-    extend_instance_ttl(e);
+    proposal.cancelled = true;
+    storage::set_proposal(e, &proposal);
+    events::proposal_cancelled(e, proposal_id);
     Ok(())
-}
-
-/// Emergency pause callable by the guardian only. Unpausing requires multi-sig.
-pub fn guardian_pause(e: &Env, guardian: Address) -> Result<(), ContractError> {
-    guardian.require_auth();
-    let stored = storage::get_guardian(e).ok_or(ContractError::Unauthorized)?;
-    if stored != guardian {
-        return Err(ContractError::Unauthorized);
-    }
-
-    e.storage().instance().set(&StorageKey::Paused, &true);
-    events::guardian_paused(e, guardian);
-    extend_instance_ttl(e);
-    Ok(())
-}
-
-/// Read-only: return the current governance config.
-pub fn get_governance_config(e: &Env) -> Result<GovernanceConfig, ContractError> {
-    if !storage::is_multisig(e) {
-        return Err(ContractError::NotMultiSig);
-    }
-    Ok(storage::get_governance(e))
-}
-
-/// Read-only: return a proposal by ID.
-pub fn get_proposal(e: &Env, proposal_id: u64) -> Result<Proposal, ContractError> {
-    storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)
 }

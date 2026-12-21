@@ -503,3 +503,6 @@ This project is part of the **Stellar open-source ecosystem** and actively parti
 
 <!-- handsoff-issue-1807 -->
 - #1807: [contracts] SC-07 Contract tests for estimate_resources across 1–4 hop routes
+
+<!-- handsoff-issue-1808 -->
+- #1808: [contracts] SC-08 Contract tests for cancel_proposal entrypoint permissions

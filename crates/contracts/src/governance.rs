@@ -144,6 +144,10 @@ fn dispatch_action(e: &Env, action: ProposalAction) -> Result<(), ContractError>
         }
         ProposalAction::RemoveSigner(signer) => {
             let mut config = storage::get_governance(e);
+            // Reject removal of an address that is not a signer.
+            if !is_signer(&config, &signer) {
+                return Err(ContractError::NotASigner);
+            }
             // Prevent dropping below threshold.
             if config.signers.len() <= config.threshold {
                 return Err(ContractError::ThresholdNotMet);
@@ -209,22 +213,6 @@ pub fn init_governance(
         }
     }
 
-    let config = GovernanceConfig {
-        signers,
-        threshold,
-        proposal_ttl,
-    };
-    storage::set_governance(e, &config);
+    
 
-    if let Some(g) = guardian {
-        storage::set_guardian(e, &g);
-        events::guardian_set(e, g);
-    }
-
-    Ok(())
-}
-
-/// Migrate from single-admin to multi-sig governance. One-way and irreversible.
-pub f
-
-/* … truncated 4546 chars — edit only what you need near the top … */
+/* … truncated 424 chars — edit only what you need near the top … */

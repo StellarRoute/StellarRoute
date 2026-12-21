@@ -376,7 +376,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::MIGRATIONS;
+    use super::*;
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -499,8 +499,7 @@ mod tests {
             ]
         )
         .is_err());
-
-    use super::*;
+    }
 
     #[test]
     fn detects_no_transaction_directive_in_leading_comments() {

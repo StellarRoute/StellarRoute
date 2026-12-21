@@ -16,7 +16,7 @@ const HISTORY_PAGE_SIZE = 500;
 export function recordsToCsv(records: TradeRecord[]): string {
   const header = 'id,txHash,timestamp,action,amount,asset';
   const rows = records.map((r) => {
-    const ts = r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp);
+    const ts = r.timestamp instanceof Date && !Number.isNaN(r.timestamp.getTime()) ? r.timestamp.toISOString() : 'unknown';
     const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
     return [escape(r.id), escape(r.txHash), ts, escape(r.action), escape(r.amount), escape(r.asset)].join(',');
   });
@@ -100,16 +100,17 @@ export function HistoryPageClient({ address }: { address?: string }) {
             .filter(
               (swap) => swap.sender.toLowerCase() === address.toLowerCase()
             )
-            .map((swap) => ({
-              id: swap.event_id,
-              txHash: swap.paging_token,
-              timestamp: swap.ledger_closed_at
-                ? new Date(swap.ledger_closed_at)
-                : new Date(),
-              action: 'SWAP',
-              amount: swap.amount_in,
-              asset: `${swap.source_asset || 'Unknown'} → ${swap.destination_asset || 'Unknown'}`,
-            }));
+            .map((swap) => {
+              const ts = swap.ledger_closed_at ? new Date(swap.ledger_closed_at) : null;
+              return {
+                id: swap.event_id,
+                txHash: swap.paging_token,
+                timestamp: ts && !Number.isNaN(ts.getTime()) ? ts : null,
+                action: 'SWAP' as const,
+                amount: swap.amount_in,
+                asset: `${swap.source_asset || 'Unknown'} → ${swap.destination_asset || 'Unknown'}`,
+              };
+            });
 
           setRecords(mapped);
           // If we got exactly `limit` rows the API may have more beyond this window.

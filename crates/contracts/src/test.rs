@@ -1444,12 +1444,12 @@ fn test_threshold_boundary_conditions() {
     // Test threshold 0 (invalid)
     let (admin3, _, client3) = deploy_router(&env);
     let result = client3.try_migrate_to_multisig(&admin3, &signers, &0_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::InvalidThreshold)));
 
     // Test threshold 4 (invalid, exceeds signer count)
     let (admin4, _, client4) = deploy_router(&env);
     let result2 = client4.try_migrate_to_multisig(&admin4, &signers, &4_u32, &10000_u64, &None);
-    assert_eq!(result2, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result2, Err(Ok(ContractError::InvalidThreshold)));
 }
 
 #[test]
@@ -1462,7 +1462,7 @@ fn test_duplicate_signers_in_migration() {
     signers.push_back(s1); // duplicate
 
     let result = client.try_migrate_to_multisig(&admin, &signers, &1_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::DuplicateSigner)));
 }
 
 #[test]
@@ -1472,7 +1472,7 @@ fn test_empty_signers_list() {
     let signers = Vec::new(&env); // empty
 
     let result = client.try_migrate_to_multisig(&admin, &signers, &1_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::InvalidThreshold)));
 }
 
 #[test]

@@ -50,14 +50,17 @@ export function useTradeActivity({ address, initialData, filters }: UseTradeActi
         // Map SwapActivityItem -> TradeRecord
         const mapped: TradeRecord[] = res.swaps
           .filter((swap) => swap.sender.toLowerCase() === address.toLowerCase())
-          .map((swap) => ({
-            id: swap.event_id,
-            txHash: swap.paging_token,
-            timestamp: swap.ledger_closed_at ? new Date(swap.ledger_closed_at) : new Date(),
-            action: 'SWAP',
-            amount: swap.amount_in,
-            asset: `${swap.source_asset || 'Unknown'} → ${swap.destination_asset || 'Unknown'}`,
-          }));
+          .map((swap) => {
+            const ts = swap.ledger_closed_at ? new Date(swap.ledger_closed_at) : null;
+            return {
+              id: swap.event_id,
+              txHash: swap.paging_token,
+              timestamp: ts && !Number.isNaN(ts.getTime()) ? ts : null,
+              action: 'SWAP' as const,
+              amount: swap.amount_in,
+              asset: `${swap.source_asset || 'Unknown'} → ${swap.destination_asset || 'Unknown'}`,
+            };
+          });
 
         setData(mapped);
         setIsLoading(false);
@@ -111,7 +114,7 @@ export function useTradeActivity({ address, initialData, filters }: UseTradeActi
           // Normalize start of the day
           const start = new Date(fromDate);
           start.setHours(0, 0, 0, 0);
-          if (item.timestamp.getTime() < start.getTime()) {
+          if (!item.timestamp || item.timestamp.getTime() < start.getTime()) {
             return false;
           }
         }
@@ -124,7 +127,7 @@ export function useTradeActivity({ address, initialData, filters }: UseTradeActi
           // Normalize end of the day
           const end = new Date(toDate);
           end.setHours(23, 59, 59, 999);
-          if (item.timestamp.getTime() > end.getTime()) {
+          if (!item.timestamp || item.timestamp.getTime() > end.getTime()) {
             return false;
           }
         }
@@ -138,6 +141,17 @@ export function useTradeActivity({ address, initialData, filters }: UseTradeActi
     return [...filteredData].sort((a, b) => {
       const aValue = a[sortField];
       const bValue = b[sortField];
+
+      if (sortField === 'timestamp') {
+        const aTime = a.timestamp ? a.timestamp.getTime() : null;
+        const bTime = b.timestamp ? b.timestamp.getTime() : null;
+        if (aTime === bTime) return 0;
+        if (aTime === null) return 1; // unknowns last in desc/asc-neutral placement
+        if (bTime === null) return -1;
+        if (aTime < bTime) return sortDirection === 'asc' ? -1 : 1;
+        if (aTime > bTime) return sortDirection === 'asc' ? 1 : -1;
+        return 0;
+      }
 
       // Clean, direct numeric comparison for Dates without reassigning types
       if (aValue instanceof Date && bValue instanceof Date) {

@@ -61,20 +61,28 @@ export function MarketDepthChart({
   // --- Process & Cumulative Liquidity Accumulation Loops ---
   const { processedBids, processedAsks, maxTotal, minPrice, maxPrice, bidTotal: totalBidDepth, askTotal: totalAskDepth } =
     useMemo(() => {
+      const isFinitePositive = (n: number) => Number.isFinite(n) && n > 0;
+
       let bidTotal = 0;
-      const rawBids = [...activeData.bids].sort((a, b) => b.price - a.price);
+      const rawBids = [...activeData.bids]
+        .map((b) => ({ price: Number(b.price), amount: Number(b.amount) }))
+        .filter((b) => isFinitePositive(b.price) && isFinitePositive(b.amount))
+        .sort((a, b) => b.price - a.price);
       const sortedBids = [];
       for (const b of rawBids) {
-        bidTotal += Number(b.amount);
-        sortedBids.push({ price: Number(b.price), total: bidTotal });
+        bidTotal += b.amount;
+        sortedBids.push({ price: b.price, total: bidTotal });
       }
 
       let askTotal = 0;
-      const rawAsks = [...activeData.asks].sort((a, b) => a.price - b.price);
+      const rawAsks = [...activeData.asks]
+        .map((a) => ({ price: Number(a.price), amount: Number(a.amount) }))
+        .filter((a) => isFinitePositive(a.price) && isFinitePositive(a.amount))
+        .sort((a, b) => a.price - b.price);
       const sortedAsks = [];
       for (const a of rawAsks) {
-        askTotal += Number(a.amount);
-        sortedAsks.push({ price: Number(a.price), total: askTotal });
+        askTotal += a.amount;
+        sortedAsks.push({ price: a.price, total: askTotal });
       }
 
       const maxTotal = Math.max(bidTotal, askTotal, 1);
@@ -84,8 +92,8 @@ export function MarketDepthChart({
         processedBids: sortedBids.reverse(),
         processedAsks: sortedAsks,
         maxTotal,
-        minPrice: Math.min(...allPrices, 1.22),
-        maxPrice: Math.max(...allPrices, 1.27),
+        minPrice: allPrices.length ? Math.min(...allPrices) : 1.22,
+        maxPrice: allPrices.length ? Math.max(...allPrices) : 1.27,
         bidTotal,
         askTotal,
       };

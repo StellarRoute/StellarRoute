@@ -174,6 +174,7 @@ impl ReconciliationEngine {
             successful_repairs: 0,
             failed_repairs: 0,
             duration_ms,
+            dry_run: true,
         };
 
         info!(
@@ -291,6 +292,7 @@ mod tests {
             successful_repairs: 1,
             failed_repairs: 0,
             duration_ms: 100,
+            dry_run: false,
         };
 
         assert_eq!(run.checks_executed, 5);

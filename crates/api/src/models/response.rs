@@ -1121,16 +1121,8 @@ pub enum ExecutionMode {
     ClassicPathPayment,
 }
 
-/// Response from `POST /api/v1/swap/prepare`.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SwapPrepareResponse {
-    /// Discriminator telling the frontend which signing flow to use.
-    pub execution_mode: ExecutionMode,
-    /// Base64-encoded unsigned transaction envelope XDR.
-    pub unsigned_xdr: String,
-    /// Soroban router contract address (present only when `execution_mode == soroban_router`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub router_contract: Option<String>,
-    /// The quote used to build this transaction.
-    pub quote: QuoteResponse,
-}
+// NOTE: `SwapPrepareResponse` is defined once above (near `SwapSubmitResponse`).
+// A duplicate definition that accompanied this `ExecutionMode` enum (an
+// unadopted `routes/swap_prepare.rs` variant that is not compiled — there is
+// no `mod swap_prepare;`) was removed: the registered `swap::prepare_swap`
+// handler and the OpenAPI swap contract tests use the definition above.

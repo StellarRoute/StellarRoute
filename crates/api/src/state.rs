@@ -460,6 +460,7 @@ impl AppState {
             cctp_runtime: crate::cctp::readiness::CctpRuntime::production_defaults(),
             cctp: None,
             card_config: crate::card::CardConfig::default(),
+            agent_config: crate::agent::AgentConfig::default(),
         };
 
         // Start cache prewarm job if configured via env `PREWARM_PAIRS`.

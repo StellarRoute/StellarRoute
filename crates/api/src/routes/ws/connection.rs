@@ -287,10 +287,13 @@ fn classify_parse_error(raw: &str) -> ServerMessage {
                     message: "Subscription object is missing or malformed.".into(),
                 });
             }
-            // Unrecognised action value.
+            // Unrecognised action value — echo a sanitized, bounded excerpt
+            // so a client cannot reflect arbitrary-size input back to itself
+            // (or into logs).
+            let sanitized = sanitize_action(action);
             return ServerMessage::now(ServerPayload::Error {
                 code: "unknown_action".into(),
-                message: format!("Unknown action: '{action}'."),
+                message: format!("Unknown action: '{sanitized}'."),
             });
         }
     }
@@ -299,6 +302,21 @@ fn classify_parse_error(raw: &str) -> ServerMessage {
         code: "unknown_action".into(),
         message: "Could not parse client message.".into(),
     })
+}
+
+/// Maximum number of client-supplied `action` characters echoed back in error
+/// messages. Keeps the formatted message well under 64 characters
+/// (`"Unknown action: '<32 chars>'."` = 51).
+const MAX_ACTION_DISPLAY_CHARS: usize = 32;
+
+/// Strip control characters and bound the length of a client-supplied action
+/// before it is echoed in an error message or log line.
+fn sanitize_action(action: &str) -> String {
+    action
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_ACTION_DISPLAY_CHARS)
+        .collect()
 }
 
 /// Handle a `subscribe` action from the client.
@@ -362,11 +380,88 @@ fn update_backpressure_state(
 mod tests {
     use super::*;
 
+    fn error_parts(msg: ServerMessage) -> (String, String) {
+        match msg.payload {
+            ServerPayload::Error { code, message } => (code, message),
+            other => panic!("expected error payload, got {:?}", other),
+        }
+    }
+
     fn error_code(raw: &str) -> String {
         match classify_parse_error(raw).payload {
             ServerPayload::Error { code, .. } => code,
             _ => panic!("expected an error message"),
         }
+    }
+
+    #[test]
+    fn oversized_action_yields_bounded_unknown_action_message() {
+        let action = "a".repeat(10_000);
+        let raw = format!("{{\"action\":\"{action}\"}}");
+
+        let (code, message) = error_parts(classify_parse_error(&raw));
+        assert_eq!(code, "unknown_action");
+        assert!(
+            message.chars().count() <= 64,
+            "message must be <= 64 chars, got {}: {:?}",
+            message.chars().count(),
+            message
+        );
+        assert_eq!(message, format!("Unknown action: '{}'.", "a".repeat(32)));
+    }
+
+    #[test]
+    fn control_characters_are_stripped_from_echoed_action() {
+        // JSON escapes decode into real control characters (NUL, unit
+        // separator, newline) inside the action value.
+        let raw = r#"{"action":"foo\u0000bar\u001f\nbaz"}"#;
+
+        let (code, message) = error_parts(classify_parse_error(raw));
+        assert_eq!(code, "unknown_action");
+        assert!(
+            !message.chars().any(|c| c.is_control()),
+            "message must not contain control characters: {message:?}"
+        );
+        assert!(message.contains("foobarbaz"), "got: {message:?}");
+        assert!(message.chars().count() <= 64);
+    }
+
+    #[test]
+    fn unknown_action_classification_and_short_echo_unchanged() {
+        let (code, message) = error_parts(classify_parse_error(r#"{"action":"warp"}"#));
+        assert_eq!(code, "unknown_action");
+        assert_eq!(message, "Unknown action: 'warp'.");
+    }
+
+    #[test]
+    fn invalid_subscribe_body_keeps_invalid_subscription() {
+        // Valid action, missing/malformed `subscription` object.
+        let (code, message) = error_parts(classify_parse_error(r#"{"action":"subscribe"}"#));
+        assert_eq!(code, "invalid_subscription");
+        assert_eq!(message, "Subscription object is missing or malformed.");
+    }
+
+    #[test]
+    fn invalid_unsubscribe_body_keeps_invalid_subscription() {
+        // Valid action, missing `subscription_id`.
+        let (code, message) = error_parts(classify_parse_error(r#"{"action":"unsubscribe"}"#));
+        assert_eq!(code, "invalid_subscription");
+        assert_eq!(message, "Subscription object is missing or malformed.");
+    }
+
+    #[test]
+    fn unparseable_json_classification_unchanged() {
+        let (code, message) = error_parts(classify_parse_error("{not json"));
+        assert_eq!(code, "unknown_action");
+        assert_eq!(message, "Could not parse client message.");
+    }
+
+    #[test]
+    fn sanitize_action_bounds_and_strips() {
+        assert_eq!(sanitize_action("short"), "short");
+        assert_eq!(sanitize_action(&"x".repeat(100)).chars().count(), 32);
+        assert_eq!(sanitize_action("a\u{0}b\u{1f}c"), "abc");
+        assert_eq!(sanitize_action(""), "");
     }
 
     #[test]

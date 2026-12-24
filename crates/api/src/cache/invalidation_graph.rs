@@ -98,7 +98,7 @@ impl std::fmt::Display for CacheKey {
 ///   - pair → affected route cache keys
 ///   - pair → child pairs (pairs that depend on this pair)
 ///   - pair → parent pairs (pairs that contain this pair as intermediate)
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PairInvalidationGraph {
     /// Maps pair → set of quote cache keys
     pair_to_quotes: Arc<DashMap<Pair, HashSet<String>>>,

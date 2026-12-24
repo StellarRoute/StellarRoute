@@ -1,5 +1,8 @@
 export type NotificationStatus = 'confirmed' | 'failed' | 'dropped';
 
+/** @deprecated Use NotificationStatus. Kept for existing imports. */
+export type TerminalStatus = NotificationStatus;
+
 export interface NotificationParams {
   status: NotificationStatus;
   txHash?: string;

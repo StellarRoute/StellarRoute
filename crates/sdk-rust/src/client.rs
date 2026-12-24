@@ -654,10 +654,20 @@ impl StellarRouteClient {
     {
         let mut attempts = 0u32;
         loop {
-            let response = build_request()
-                .send()
-                .await
-                .map_err(|e| SdkError::Http(e.to_string()))?;
+            let response = match build_request().send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    // Treat transport/send errors as retryable, the same as 5xx.
+                    if attempts < self.max_retries {
+                        let delay = self.base_backoff.saturating_mul(2u32.pow(attempts));
+                        let delay = delay.min(Duration::from_secs(30));
+                        tokio::time::sleep(delay).await;
+                        attempts += 1;
+                        continue;
+                    }
+                    return Err(SdkError::Http(e.to_string()));
+                }
+            };
 
             let status = response.status();
 
@@ -709,7 +719,7 @@ impl StellarRouteClient {
 
                 // Retry on 5xx errors.
                 if status.is_server_error() && attempts < self.max_retries {
-                    let delay = self.base_backoff.saturating_mul(1u32.pow(attempts));
+                    let delay = self.base_backoff.saturating_mul(2u32.pow(attempts));
                     let delay = delay.min(Duration::from_secs(30));
                     tokio::time::sleep(delay).await;
                     attempts += 1;
@@ -796,6 +806,6 @@ fn retry_delay(info: &RateLimitInfo, base_backoff: Duration, attempt: u32) -> Du
     if let Some(seconds) = info.retry_after {
         return Duration::from_secs(seconds);
     }
-    let delay = base_backoff.saturating_mul(1u32.pow(attempt));
+    let delay = base_backoff.saturating_mul(2u32.pow(attempt));
     delay.min(Duration::from_secs(30))
 }

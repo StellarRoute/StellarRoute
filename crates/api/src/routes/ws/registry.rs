@@ -155,3 +155,69 @@ impl SubscriptionRegistry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subscription(base: &str, quote: &str) -> Subscription {
+        Subscription {
+            id: Uuid::new_v4(),
+            base: base.into(),
+            quote: quote.into(),
+            amount: None,
+            last_emitted_price: None,
+        }
+    }
+
+    #[test]
+    fn enforces_per_connection_subscription_limit() {
+        let mut registry = SubscriptionRegistry::new();
+        let conn_id = Uuid::new_v4();
+        let (tx, _rx) = mpsc::channel(1);
+        for _ in 0..MAX_SUBSCRIPTIONS_PER_CONNECTION {
+            registry
+                .add_subscription(conn_id, tx.clone(), subscription("A", "B"))
+                .unwrap();
+        }
+        assert_eq!(
+            registry.add_subscription(conn_id, tx, subscription("A", "B")),
+            Err("subscription_limit_exceeded")
+        );
+    }
+
+    #[test]
+    fn removes_subscriptions_and_connections_from_pair_results() {
+        let mut registry = SubscriptionRegistry::new();
+        let conn_id = Uuid::new_v4();
+        let (tx, _rx) = mpsc::channel(1);
+        let first = subscription("A", "B");
+        let first_id = first.id;
+        registry.add_subscription(conn_id, tx.clone(), first).unwrap();
+        registry.add_subscription(conn_id, tx, subscription("A", "C")).unwrap();
+
+        assert_eq!(registry.get_connections_for_pair("A", "B").len(), 1);
+        registry.remove_subscription(conn_id, first_id);
+        assert!(registry.get_connections_for_pair("A", "B").is_empty());
+        assert_eq!(registry.get_connections_for_pair("A", "C").len(), 1);
+
+        registry.remove_connection(conn_id);
+        assert!(registry.get_connections_for_pair("A", "C").is_empty());
+    }
+
+    #[test]
+    fn updates_last_emitted_price_for_matching_subscription() {
+        let mut registry = SubscriptionRegistry::new();
+        let conn_id = Uuid::new_v4();
+        let (tx, _rx) = mpsc::channel(1);
+        let sub = subscription("A", "B");
+        let sub_id = sub.id;
+        registry.add_subscription(conn_id, tx, sub).unwrap();
+
+        registry.update_last_emitted_price(conn_id, sub_id, 12.5);
+        assert_eq!(
+            registry.connections[&conn_id].subscriptions[0].last_emitted_price,
+            Some(12.5)
+        );
+    }
+}

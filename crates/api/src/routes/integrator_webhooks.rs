@@ -340,8 +340,8 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn validate_webhook_url(url: &str) -> Result<url::Url, &'static str> {
-    let parsed = url::Url::parse(url).map_err(|_| "invalid_webhook_url")?;
+fn validate_webhook_url(url: &str) -> Result<reqwest::Url, &'static str> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_webhook_url")?;
     if parsed.scheme() != "https" { return Err("invalid_webhook_url"); }
     if let Some(host) = parsed.host_str() {
         if let Ok(ip) = host.parse::<std::net::IpAddr>() {

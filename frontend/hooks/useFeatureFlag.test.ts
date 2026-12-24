@@ -22,6 +22,11 @@ beforeEach(() => {
   delete process.env.NEXT_PUBLIC_FLAG_SWAP_UI_V2;
   delete process.env.NEXT_PUBLIC_FLAG_REAL_XDR;
   delete process.env.NEXT_PUBLIC_FLAG_AI_AGENT;
+  if (typeof window !== "undefined") {
+    delete (
+      window as unknown as { __STELLAR_ROUTE_FLAGS__?: unknown }
+    ).__STELLAR_ROUTE_FLAGS__;
+  }
 });
 
 describe("resolveFlag / ai_agent default", () => {
@@ -194,8 +199,111 @@ describe("useFeatureFlag", () => {
     global.fetch = vi.fn().mockRejectedValue(new Error("Network error"));
 
     const { result } = renderHook(() => useFeatureFlag("routes_beta"));
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    await waitFor(() => expect(result.current.loading).toBe(false), {
+      timeout: 5000,
+    });
     expect(result.current.enabled).toBe(false);
+  });
+
+  it("retries remote flag discovery after a transient fetch failure", async () => {
+    process.env.NEXT_PUBLIC_FLAGS_URL = "https://flags.example.com/flags.json";
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const transient = new Error("transient network error");
+    // Exhaust the in-flight discovery retries so the first consumer settles
+    // without a cached result.
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockRejectedValueOnce(transient);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ routes_beta: true }),
+    } as Response);
+
+    const { result } = renderHook(() => useFeatureFlag("routes_beta"));
+    await waitFor(() => expect(result.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    expect(result.current.enabled).toBe(false);
+
+    // A later consumer must retry discovery instead of hitting the poisoned
+    // empty cache left behind by the failed request.
+    const { result: retried } = renderHook(() => useFeatureFlag("routes_beta"));
+    await waitFor(() => expect(retried.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    expect(retried.current.enabled).toBe(true);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("ignores non-boolean remote flag values instead of coercing them", async () => {
+    process.env.NEXT_PUBLIC_FLAGS_URL = "https://flags.example.com/flags.json";
+    mockFetch({
+      swap_ui_v2: "false",
+      routes_beta: null,
+      analytics: 1,
+      unknown_flag: true,
+      transaction_history: true,
+    } as unknown as Record<string, boolean>);
+
+    const { result: swap } = renderHook(() => useFeatureFlag("swap_ui_v2"));
+    const { result: routes } = renderHook(() => useFeatureFlag("routes_beta"));
+    const { result: analytics } = renderHook(() => useFeatureFlag("analytics"));
+    const { result: history } = renderHook(() =>
+      useFeatureFlag("transaction_history")
+    );
+
+    await waitFor(() => expect(swap.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    await waitFor(() => expect(routes.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    await waitFor(() => expect(analytics.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+    await waitFor(() => expect(history.current.loading).toBe(false), {
+      timeout: 5000,
+    });
+
+    expect(swap.current.enabled).toBe(true); // string "false" dropped → default
+    expect(routes.current.enabled).toBe(false); // null dropped → default
+    expect(analytics.current.enabled).toBe(false); // 1 dropped → default
+    expect(history.current.enabled).toBe(true); // real boolean honored
+  });
+
+  it("ignores non-boolean window flag overrides", async () => {
+    delete process.env.NEXT_PUBLIC_FLAGS_URL;
+    (
+      window as unknown as {
+        __STELLAR_ROUTE_FLAGS__?: Record<string, unknown>;
+      }
+    ).__STELLAR_ROUTE_FLAGS__ = { swap_ui_v2: "false" };
+
+    const { result } = renderHook(() => useFeatureFlag("swap_ui_v2"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.enabled).toBe(true);
+
+    delete (
+      window as unknown as {
+        __STELLAR_ROUTE_FLAGS__?: Record<string, unknown>;
+      }
+    ).__STELLAR_ROUTE_FLAGS__;
+  });
+
+  it("sanitizeFlagMap keeps only known boolean-valued flags", async () => {
+    const { sanitizeFlagMap } = await import("./useFeatureFlag");
+    expect(
+      sanitizeFlagMap({
+        analytics: true,
+        routes_beta: "true",
+        swap_ui_v2: null,
+        not_a_flag: true,
+      })
+    ).toEqual({ analytics: true });
+    expect(sanitizeFlagMap(null)).toEqual({});
+    expect(sanitizeFlagMap("nope")).toEqual({});
+    expect(sanitizeFlagMap([true])).toEqual({});
   });
 });
 

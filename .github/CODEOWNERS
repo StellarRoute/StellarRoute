@@ -1,0 +1,8 @@
+# CODEOWNERS — reviewers for high-risk surfaces.
+# Maintainer handles should be confirmed in the PR thread before merge.
+*                              @StellarRoute/maintainers
+crates/contracts/              @StellarRoute/contract-reviewers
+crates/api/src/cctp/           @StellarRoute/cctp-reviewers
+crates/api/src/middleware/     @StellarRoute/security-reviewers
+.github/workflows/             @StellarRoute/security-reviewers
+deploy/                        @StellarRoute/security-reviewers

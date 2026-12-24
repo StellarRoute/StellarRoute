@@ -16,7 +16,15 @@ const HISTORY_PAGE_SIZE = 500;
 export function recordsToCsv(records: TradeRecord[]): string {
   const header = 'id,txHash,timestamp,action,amount,asset';
   const rows = records.map((r) => {
-    const ts = r.timestamp instanceof Date && !Number.isNaN(r.timestamp.getTime()) ? r.timestamp.toISOString() : 'unknown';
+    let ts: string;
+    if (r.timestamp == null) {
+      ts = 'unknown';
+    } else if (r.timestamp instanceof Date) {
+      ts = isNaN(r.timestamp.getTime()) ? String(r.timestamp) : r.timestamp.toISOString();
+    } else {
+      const d = new Date(r.timestamp as unknown as string | number);
+      ts = isNaN(d.getTime()) ? String(r.timestamp) : d.toISOString();
+    }
     const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
     return [escape(r.id), escape(r.txHash), ts, escape(r.action), escape(r.amount), escape(r.asset)].join(',');
   });
@@ -104,7 +112,8 @@ export function HistoryPageClient({ address }: { address?: string }) {
               const ts = swap.ledger_closed_at ? new Date(swap.ledger_closed_at) : null;
               return {
                 id: swap.event_id,
-                txHash: swap.paging_token,
+                // txHash is the on-chain transaction hash when available; paging_token is a cursor.
+                txHash: swap.tx_hash ?? '',
                 timestamp: ts && !Number.isNaN(ts.getTime()) ? ts : null,
                 action: 'SWAP' as const,
                 amount: swap.amount_in,
@@ -165,6 +174,15 @@ export function HistoryPageClient({ address }: { address?: string }) {
         variant="error"
         title="Could not load history"
         description="The transaction service is temporarily unavailable. Please try again."
+        action={
+          <Button
+            variant="outline"
+            onClick={() => fetchRecords(fetchLimit, false)}
+            data-testid="history-retry"
+          >
+            Try again
+          </Button>
+        }
       />
     );
   }

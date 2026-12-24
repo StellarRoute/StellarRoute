@@ -97,3 +97,9 @@ issue.md
 commit.md
 skills-lock.json
 .worktrees/
+
+# Local agent/editor tool state — never versioned
+.cursor/hooks/
+.cursor/hooks.json
+.codex
+.windsurf/

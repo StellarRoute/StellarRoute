@@ -79,6 +79,10 @@ export async function generateTransactionsCSV(
   chunkSize = 100,
   onProgress?: (progress: number) => void
 ): Promise<string> {
+  if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
+    throw new RangeError("chunkSize must be a positive integer");
+  }
+
   const columnMap = new Map(ALL_EXPORT_COLUMNS.map((col) => [col.key, col]));
   const activeColumns = selectedKeys
     .map((key) => columnMap.get(key))

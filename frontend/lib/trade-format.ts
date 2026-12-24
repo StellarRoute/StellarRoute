@@ -1,6 +1,7 @@
 export function truncateTxHash(hash: string): string {
-  if (hash.length <= 13) return hash;
-  return `${hash.slice(0, 8)}...${hash.slice(-4)}`;
+  if (!hash) return '';
+  if (hash.length <= 12) return hash;
+  return hash.slice(0, 8) + "…" + hash.slice(-4);
 }
 
 export function formatTradeTimestamp(date: Date): string {

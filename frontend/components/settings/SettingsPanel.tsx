@@ -9,7 +9,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useSwapI18n } from '@/lib/swap-i18n';
-import { DeadlineSettings } from './DeadlineSettings';
+import DeadlineSettings from './DeadlineSettings';
 import { ExpertSettings } from './ExpertSettings';
 import { SlippageSettings } from './SlippageSettings';
 
@@ -75,7 +75,7 @@ export function SettingsPanel({
 
         <div className="space-y-6">
           <SlippageSettings value={slippage} onChange={onSlippageChange} />
-          <DeadlineSettings value={deadline} onChange={onDeadlineChange} />
+          <DeadlineSettings deadlineMinutes={deadline} onChange={onDeadlineChange} />
           <ExpertSettings
             expertMode={expertMode}
             bypassConfirmation={bypassConfirmation}

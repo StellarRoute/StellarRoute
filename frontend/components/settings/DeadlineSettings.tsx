@@ -1,66 +1,87 @@
-'use client';
+"use client";
 
-import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import { useSwapI18n } from "@/lib/swap-i18n";
+import { useEffect, useState } from "react";
 
 interface DeadlineSettingsProps {
-  value: number;
-  onChange: (val: number) => void;
+  deadlineMinutes: number;
+  onChange: (minutes: number) => void;
+  minMinutes?: number;
+  maxMinutes?: number;
 }
 
-export function DeadlineSettings({ value, onChange }: DeadlineSettingsProps) {
-  const { t } = useSwapI18n();
-  const presets = [10, 30, 60];
-  
-  const handleCustomChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = parseInt(e.target.value);
-    if (!isNaN(val) && val > 0) {
-      onChange(Math.min(1440, val)); // Max 24h
+const DEFAULT_MIN_MINUTES = 1;
+const DEFAULT_MAX_MINUTES = 60;
+
+const INTEGER_PATTERN = /^\d+$/;
+
+export default function DeadlineSettings({
+  deadlineMinutes,
+  onChange,
+  minMinutes = DEFAULT_MIN_MINUTES,
+  maxMinutes = DEFAULT_MAX_MINUTES,
+}: DeadlineSettingsProps) {
+  const [customValue, setCustomValue] = useState(String(deadlineMinutes));
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomValue(String(deadlineMinutes));
+    setError(null);
+  }, [deadlineMinutes]);
+
+  const handleCustomChange = (raw: string) => {
+    setCustomValue(raw);
+
+    const trimmed = raw.trim();
+
+    if (trimmed === "") {
+      setError("Enter a deadline in minutes.");
+      return;
+    }
+
+    if (!INTEGER_PATTERN.test(trimmed)) {
+      setError("Deadline must be a whole number of minutes.");
+      return;
+    }
+
+    const parsed = Number(trimmed);
+
+    if (!Number.isSafeInteger(parsed) || parsed < minMinutes || parsed > maxMinutes) {
+      setError(`Deadline must be between ${minMinutes} and ${maxMinutes} minutes.`);
+      return;
+    }
+
+    setError(null);
+    onChange(parsed);
+  };
+
+  const handleBlur = () => {
+    if (error) {
+      setCustomValue(String(deadlineMinutes));
+      setError(null);
     }
   };
 
   return (
-    <div className="space-y-4 pt-4 border-t border-border/20">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold tracking-tight">{t('settings.deadline.label')}</span>
-        <span className="text-xs font-bold text-muted-foreground px-2 py-0.5 rounded-full bg-muted/50">
-          {value} {t('settings.deadline.min')}
-        </span>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {presets.map((preset) => (
-          <Button
-            key={preset}
-            variant={value === preset ? "default" : "outline"}
-            size="sm"
-            onClick={() => onChange(preset)}
-            className="flex-1 h-10 font-bold"
-          >
-            {preset === 60 ? t('settings.deadline.preset1h') : (preset === 10 ? t('settings.deadline.preset10m') : t('settings.deadline.preset30m'))}
-          </Button>
-        ))}
-        <div className="relative flex-1 min-w-[100px]">
-          <Input
-            type="number"
-            min="1"
-            max="1440"
-            className={cn(
-              "h-10 pr-10 font-bold text-right",
-              !presets.includes(value) && "border-primary ring-1 ring-primary/20"
-            )}
-            placeholder={t('settings.deadline.custom')}
-            value={presets.includes(value) ? "" : value}
-            onChange={handleCustomChange}
-          />
-          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">{t('settings.deadline.min')}</span>
-        </div>
-      </div>
-      <p className="text-[10px] text-muted-foreground/60 italic leading-tight">
-        {t('settings.deadline.description')}
-      </p>
+    <div className="space-y-2">
+      <label htmlFor="custom-deadline" className="block text-sm font-medium">
+        Custom deadline (minutes)
+      </label>
+      <input
+        id="custom-deadline"
+        type="text"
+        inputMode="numeric"
+        value={customValue}
+        onChange={(e) => handleCustomChange(e.target.value)}
+        onBlur={handleBlur}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? "custom-deadline-error" : undefined}
+        className="w-full rounded border px-3 py-2 text-sm"
+      />
+      {error && (
+        <p id="custom-deadline-error" role="alert" className="text-xs text-red-600">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

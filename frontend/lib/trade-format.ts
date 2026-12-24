@@ -4,13 +4,11 @@ export function truncateTxHash(hash: string): string {
   return hash.slice(0, 8) + "…" + hash.slice(-4);
 }
 
-export function formatTradeTimestamp(date: Date): string {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  const hours = String(date.getUTCHours()).padStart(2, '0');
-  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
-  return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
+export function formatTradeTimestamp(date: Date | null): string {
+  if (!date || Number.isNaN(date.getTime())) return 'Unknown';
+  const year = Math.abs(date.getUTCFullYear()) % 10000;
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${year.toString().padStart(4, '0')}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
 }
 
 const DECIMAL_PATTERN = /^\d+(?:\.\d+)?$/;

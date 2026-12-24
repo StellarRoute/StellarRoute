@@ -138,7 +138,7 @@ fn dispatch_action(e: &Env, action: ProposalAction) -> Result<(), ContractError>
         ProposalAction::ChangeThreshold(new_threshold) => {
             let mut config = storage::get_governance(e);
             if new_threshold == 0 || new_threshold > config.signers.len() {
-                return Err(ContractError::InvalidAmount);
+                return Err(ContractError::InvalidThreshold);
             }
             config.threshold = new_threshold;
             storage::set_governance(e, &config);
@@ -161,20 +161,20 @@ pub fn init_governance(
     guardian: Option<Address>,
 ) -> Result<(), ContractError> {
     if signers.is_empty() || threshold == 0 || threshold > signers.len() {
-        return Err(ContractError::InvalidAmount);
+        return Err(ContractError::InvalidThreshold);
     }
     if signers.len() > MAX_SIGNERS {
         return Err(ContractError::SignerLimitReached);
     }
     // A zero TTL makes every proposal immediately expired on creation.
     if proposal_ttl == 0 {
-        return Err(ContractError::InvalidAmount);
+        return Err(ContractError::InvalidProposalTtl);
     }
     // Reject duplicate signers.
     for i in 0..signers.len() {
         for j in (i + 1)..signers.len() {
             if signers.get(i).unwrap() == signers.get(j).unwrap() {
-                return Err(ContractError::InvalidAmount);
+                return Err(ContractError::DuplicateSigner);
             }
         }
     }
@@ -378,4 +378,139 @@ pub fn get_governance_config(e: &Env) -> Result<GovernanceConfig, ContractError>
 /// Read-only: return a proposal by ID.
 pub fn get_proposal(e: &Env, proposal_id: u64) -> Result<Proposal, ContractError> {
     storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, Env, Vec};
+
+    fn setup() -> (Env, Address, Address, Address, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, crate::router::StellarRoute);
+        let admin = Address::generate(&env);
+        let s1 = Address::generate(&env);
+        let s2 = Address::generate(&env);
+        (env, contract_id, admin, s1, s2)
+    }
+
+    #[test]
+    fn governance_error_discriminants_are_stable() {
+        // Every retained variant keeps its original discriminant.
+        let retained: [(ContractError, u32); 50] = [
+            (ContractError::NotInitialized, 1),
+            (ContractError::AlreadyInitialized, 2),
+            (ContractError::Unauthorized, 3),
+            (ContractError::Paused, 4),
+            (ContractError::InvalidRoute, 10),
+            (ContractError::RouteExpired, 11),
+            (ContractError::EmptyRoute, 12),
+            (ContractError::TooManyHops, 13),
+            (ContractError::InsufficientInput, 20),
+            (ContractError::SlippageExceeded, 22),
+            (ContractError::DeadlineExceeded, 23),
+            (ContractError::ExecutionTooEarly, 24),
+            (ContractError::PriceImpactTooHigh, 25),
+            (ContractError::SpreadTooHigh, 26),
+            (ContractError::PoolNotSupported, 30),
+            (ContractError::ReserveManipulationDetected, 32),
+            (ContractError::AmmQuoteCallFailed, 33),
+            (ContractError::AmmSwapCallFailed, 34),
+            (ContractError::AmmReservesCallFailed, 35),
+            (ContractError::InvalidAmount, 40),
+            (ContractError::Overflow, 41),
+            (ContractError::InvalidRecipient, 42),
+            (ContractError::UseGovernance, 50),
+            (ContractError::NotMultiSig, 51),
+            (ContractError::ProposalNotFound, 52),
+            (ContractError::ProposalExpired, 53),
+            (ContractError::ProposalAlreadyExecuted, 54),
+            (ContractError::AlreadyApproved, 55),
+            (ContractError::ThresholdNotMet, 56),
+            (ContractError::SignerLimitReached, 57),
+            (ContractError::UpgradeLocked, 60),
+            (ContractError::UpgradePending, 61),
+            (ContractError::NoUpgradePending, 62),
+            (ContractError::SameWasmHash, 63),
+            (ContractError::MigrationAlreadyDone, 70),
+            (ContractError::TokenNotAllowed, 80),
+            (ContractError::TokenAlreadyAdded, 81),
+            (ContractError::TokenInUse, 82),
+            (ContractError::BatchTooLarge, 83),
+            (ContractError::CommitmentRequired, 90),
+            (ContractError::CommitmentNotFound, 91),
+            (ContractError::CommitmentExpired, 92),
+            (ContractError::InvalidReveal, 93),
+            (ContractError::RateLimitExceeded, 94),
+            (ContractError::InvalidFeeConfig, 100),
+            (ContractError::CommitmentAlreadyExists, 101),
+            (ContractError::PoolAlreadyRegistered, 102),
+            (ContractError::InvalidThreshold, 58),
+            (ContractError::DuplicateSigner, 59),
+            (ContractError::InvalidProposalTtl, 64),
+        ];
+        for (variant, expected) in retained {
+            assert_eq!(variant as u32, expected, "{variant:?} discriminant changed");
+        }
+    }
+
+    #[test]
+    fn init_governance_rejects_bad_threshold() {
+        let (env, contract, _admin, s1, _s2) = setup();
+        let mut signers = Vec::new(&env);
+        signers.push_back(s1.clone());
+        let err = env.as_contract(&contract, || {
+            init_governance(&env, signers.clone(), 0, 100, None)
+        }).unwrap_err();
+        assert_eq!(err, ContractError::InvalidThreshold);
+
+        let mut signers2 = Vec::new(&env);
+        signers2.push_back(s1.clone());
+        let err2 = env.as_contract(&contract, || {
+            init_governance(&env, signers2, 2, 100, None)
+        }).unwrap_err();
+        assert_eq!(err2, ContractError::InvalidThreshold);
+    }
+
+    #[test]
+    fn init_governance_rejects_zero_ttl() {
+        let (env, contract, _admin, s1, _s2) = setup();
+        let mut signers = Vec::new(&env);
+        signers.push_back(s1);
+        let err = env.as_contract(&contract, || {
+            init_governance(&env, signers, 1, 0, None)
+        }).unwrap_err();
+        assert_eq!(err, ContractError::InvalidProposalTtl);
+    }
+
+    #[test]
+    fn init_governance_rejects_duplicate_signers() {
+        let (env, contract, _admin, s1, _s2) = setup();
+        let mut signers = Vec::new(&env);
+        signers.push_back(s1.clone());
+        signers.push_back(s1);
+        let err = env.as_contract(&contract, || {
+            init_governance(&env, signers, 1, 100, None)
+        }).unwrap_err();
+        assert_eq!(err, ContractError::DuplicateSigner);
+    }
+
+    #[test]
+    fn change_threshold_rejects_bad_value() {
+        let (env, contract, _admin, s1, s2) = setup();
+        let mut signers = Vec::new(&env);
+        signers.push_back(s1.clone());
+        signers.push_back(s2.clone());
+        env.as_contract(&contract, || {
+            init_governance(&env, signers, 1, 1000, None).unwrap();
+            storage::set_multisig(&env);
+
+            let err = dispatch_action(&env, ProposalAction::ChangeThreshold(0)).unwrap_err();
+            assert_eq!(err, ContractError::InvalidThreshold);
+
+            let err2 = dispatch_action(&env, ProposalAction::ChangeThreshold(3)).unwrap_err();
+            assert_eq!(err2, ContractError::InvalidThreshold);
+        });
+    }
 }

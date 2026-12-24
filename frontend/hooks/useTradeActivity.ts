@@ -52,7 +52,8 @@ export function useTradeActivity({ address, initialData, filters }: UseTradeActi
           .filter((swap) => swap.sender.toLowerCase() === address.toLowerCase())
           .map((swap) => ({
             id: swap.event_id,
-            txHash: swap.paging_token,
+            // txHash is the on-chain transaction hash when available; paging_token is a cursor.
+            txHash: swap.tx_hash ?? '',
             timestamp: swap.ledger_closed_at ? new Date(swap.ledger_closed_at) : new Date(),
             action: 'SWAP',
             amount: swap.amount_in,

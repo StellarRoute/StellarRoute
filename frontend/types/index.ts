@@ -257,6 +257,8 @@ export interface SwapActivityItem {
   ledger: number;
   ledger_closed_at?: string;
   paging_token: string;
+  /** On-chain transaction hash when available. Historical rows may omit it. */
+  tx_hash?: string | null;
   sender: string;
   amount_in: string;
   amount_out: string;

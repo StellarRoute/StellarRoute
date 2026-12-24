@@ -224,9 +224,13 @@ export const TradeActivityTable: React.FC<TradeActivityTableProps> = ({ address,
                   <td>{formatTradeAmount(trade.amount)}</td>
                   <td>{trade.asset}</td>
                   <td>
-                    <a href={stellarExplorerUrl(trade.txHash)} target="_blank" rel="noopener noreferrer">
-                      {truncateTxHash(trade.txHash)}
-                    </a>
+                    {trade.txHash ? (
+                      <a href={stellarExplorerUrl(trade.txHash)} target="_blank" rel="noopener noreferrer">
+                        {truncateTxHash(trade.txHash)}
+                      </a>
+                    ) : (
+                      <span aria-label="Transaction hash unavailable">Unavailable</span>
+                    )}
                   </td>
                 </tr>
               ))}

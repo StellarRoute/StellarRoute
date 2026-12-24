@@ -80,18 +80,28 @@ impl BackfillManager {
         if matches!(*status, BackfillStatus::Running) {
             return Ok(());
         }
-        *status = BackfillStatus::Running;
+        // Mark Running only after the checkpoint insert succeeds so that a
+        // failure here does not permanently lock out subsequent calls.
         drop(status);
 
         info!("Starting historical liquidity normalization backfill...");
 
-        // Ensure checkpoint exists
+        // Ensure checkpoint exists; do this before marking Running so that
+        // a DB error here leaves the status Idle and the caller can retry.
         sqlx::query(
             "INSERT INTO backfill_checkpoints (job_name, last_processed_id, status) VALUES ($1, 0, 'running') ON CONFLICT (job_name) DO NOTHING"
         )
         .bind(JOB_ID)
         .execute(&self.pool)
         .await?;
+
+        let mut status = self.status.write().await;
+        if matches!(*status, BackfillStatus::Running) {
+            // Another caller raced us; let them win.
+            return Ok(());
+        }
+        *status = BackfillStatus::Running;
+        drop(status);
 
         let manager = Self {
             pool: self.pool.clone(),

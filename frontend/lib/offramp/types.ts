@@ -71,4 +71,5 @@ export interface OfframpQuotePreview {
   etaLabel: string;
   mode: OfframpMode;
   indicative: true;
+  belowDisplayMinimum?: boolean;
 }

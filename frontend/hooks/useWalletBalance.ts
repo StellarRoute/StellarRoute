@@ -92,7 +92,11 @@ export function useWalletBalance({
   isConnected: boolean;
   network: WalletNetwork | null;
 }): WalletBalanceState {
-  const [state, setState] = useState<Omit<WalletBalanceState, 'refetch'>>({
+  // State is tagged with the account/network/asset it was loaded for, so a
+  // switch never shows the previous selection's balance, even for one render.
+  const key = `${isConnected ? 'connected' : 'disconnected'}|${address ?? ''}|${network ?? ''}|${asset}`;
+  const [state, setState] = useState<Omit<WalletBalanceState, 'refetch'> & { key: string }>({
+    key,
     balance: null,
     spendableBalance: null,
     loading: false,
@@ -111,6 +115,7 @@ export function useWalletBalance({
   useEffect(() => {
     if (!isConnected || !address) {
       setState({
+        key,
         balance: null,
         spendableBalance: null,
         loading: false,
@@ -123,7 +128,11 @@ export function useWalletBalance({
 
     const controller = new AbortController();
     lastFetchAt.current = Date.now();
-    setState((previous) => ({ ...previous, loading: true, error: null }));
+    setState((previous) =>
+      previous.key === key
+        ? { ...previous, loading: true, error: null }
+        : { key, balance: null, spendableBalance: null, loading: true, error: null },
+    );
 
     fetch(`${horizonUrl}/accounts/${encodeURIComponent(address)}`, {
       signal: controller.signal,
@@ -144,6 +153,7 @@ export function useWalletBalance({
         const balance = line?.balance ?? '0';
         const sellingLiabilities = line?.selling_liabilities ?? '0';
         setState({
+          key,
           balance,
           spendableBalance:
             asset === 'native'
@@ -156,6 +166,7 @@ export function useWalletBalance({
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setState({
+          key,
           balance: null,
           spendableBalance: null,
           loading: false,
@@ -164,7 +175,20 @@ export function useWalletBalance({
       });
 
     return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key is derived from these deps
   }, [address, asset, isConnected, network, fetchTick]);
 
-  return useMemo(() => ({ ...state, refetch }), [state, refetch]);
+  return useMemo(() => {
+    if (state.key !== key) {
+      return {
+        balance: null,
+        spendableBalance: null,
+        loading: isConnected && Boolean(address),
+        error: null,
+        refetch,
+      };
+    }
+    const { key: _key, ...visible } = state;
+    return { ...visible, refetch };
+  }, [state, key, isConnected, address, refetch]);
 }

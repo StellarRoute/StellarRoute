@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 export interface ShareableQuoteParams {
@@ -34,6 +34,22 @@ export function useShareableQuote() {
   const searchParams = useSearchParams();
   const [isStale, setIsStale] = useState(false);
 
+  // Derive staleness from the current URL's timestamp so navigation to a
+  // fresh, stale, missing, or malformed timestamp link updates the banner.
+  const urlIsStale = useMemo(() => {
+    const timestamp = searchParams.get('ts');
+    if (!timestamp) {
+      return false;
+    }
+    const ts = parseInt(timestamp, 10);
+    if (isNaN(ts)) {
+      return false;
+    }
+    return Date.now() - ts > STALE_THRESHOLD_MS;
+  }, [searchParams]);
+
+  const effectiveIsStale = isStale || urlIsStale;
+
   // Parse current URL params
   const parseParams = useCallback((): ShareableQuoteParams | null => {
     const from = searchParams.get('from');
@@ -41,7 +57,6 @@ export function useShareableQuote() {
     const amount = searchParams.get('amount');
     const slippage = searchParams.get('slippage');
     const side = searchParams.get('side') || searchParams.get('type');
-    const timestamp = searchParams.get('ts');
 
     // Validate required params
     if (!from || !to || !amount) {
@@ -71,14 +86,6 @@ export function useShareableQuote() {
     let sanitizedSide: string | undefined;
     if (side === 'buy' || side === 'sell') {
       sanitizedSide = side;
-    }
-
-    // Check staleness
-    if (timestamp) {
-      const ts = parseInt(timestamp, 10);
-      if (!isNaN(ts) && Date.now() - ts > STALE_THRESHOLD_MS) {
-        setIsStale(true);
-      }
     }
 
     return {
@@ -164,6 +171,6 @@ export function useShareableQuote() {
     applyParams,
     clearParams,
     refreshQuote,
-    isStale,
+    isStale: effectiveIsStale,
   };
 }

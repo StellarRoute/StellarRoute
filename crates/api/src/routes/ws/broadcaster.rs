@@ -12,6 +12,9 @@ use tokio::time::sleep;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use lazy_static::lazy_static;
+use prometheus::{register_int_counter, IntCounter};
+
 use crate::error::ApiError;
 use crate::models::request::AssetPath;
 use crate::models::{AssetInfo, PathStep, QuoteRationaleMetadata, QuoteResponse, VenueEvaluation};
@@ -19,6 +22,21 @@ use crate::state::AppState;
 
 use super::messages::{ServerMessage, ServerPayload};
 use super::registry::SubscriptionRegistry;
+
+lazy_static! {
+    /// Count of malformed liquidity candidates (unparseable or non-positive
+    /// price / available amount) skipped by the broadcaster instead of being
+    /// sorted in as a bogus best-price venue.
+    pub static ref WS_MALFORMED_CANDIDATES: IntCounter = register_int_counter!(
+        "stellarroute_ws_broadcaster_malformed_candidates_total",
+        "Total number of malformed liquidity candidates skipped by the WebSocket broadcaster"
+    )
+    .expect("Can't create WS_MALFORMED_CANDIDATES counter");
+}
+
+/// A parsed, validated liquidity candidate: `(venue_type, venue_ref, price,
+/// available_amount, fee_bps)`.
+type VenueCandidate = (String, String, f64, f64, u32);
 
 // ---------------------------------------------------------------------------
 // Public entry point
@@ -424,28 +442,19 @@ async fn find_best_price(
         return Err(ApiError::NoRouteFound);
     }
 
-    let mut candidates: Vec<(String, String, f64, f64, u32)> = rows
+    let raw: Vec<(String, String, String, String, i32)> = rows
         .into_iter()
         .map(|row| {
             let venue_type: String = row.get("venue_type");
             let venue_ref: String = row.get("venue_ref");
-            let price: f64 = row.get::<String, _>("price").parse().unwrap_or(0.0);
-            let available: f64 = row
-                .get::<String, _>("available_amount")
-                .parse()
-                .unwrap_or(0.0);
+            let price: String = row.get("price");
+            let available: String = row.get("available_amount");
             let fee_bps: i32 = row.get("fee_bps");
-            (venue_type, venue_ref, price, available, fee_bps as u32)
+            (venue_type, venue_ref, price, available, fee_bps)
         })
         .collect();
 
-    // Sort by price asc, then venue_type, then venue_ref for determinism
-    candidates.sort_by(|a, b| {
-        a.2.partial_cmp(&b.2)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
+    let candidates = build_sorted_candidates(raw);
 
     let compared_venues: Vec<VenueEvaluation> = candidates
         .iter()
@@ -457,11 +466,7 @@ async fn find_best_price(
         })
         .collect();
 
-    let selected = candidates
-        .iter()
-        .find(|(_, _, price, avail, _)| *avail >= amount && *price > 0.0)
-        .cloned()
-        .ok_or(ApiError::NoRouteFound)?;
+    let selected = select_candidate(&candidates, amount).ok_or(ApiError::NoRouteFound)?;
 
     let (venue_type, venue_ref, price, avail, fee_bps) = selected;
     let source = if venue_type == "amm" {
@@ -487,6 +492,76 @@ async fn find_best_price(
     };
 
     Ok((price, path, rationale))
+}
+
+/// Parse one raw liquidity row into a validated candidate.
+///
+/// Returns `None` when the price or available amount cannot be parsed, is
+/// non-finite, or is non-positive. Each skipped row increments the
+/// [`WS_MALFORMED_CANDIDATES`] metric and emits a debug log carrying the
+/// `venue_ref`, so malformed data can never become the cheapest venue.
+fn parse_candidate(
+    venue_type: String,
+    venue_ref: String,
+    price_str: &str,
+    available_str: &str,
+    fee_bps: i32,
+) -> Option<VenueCandidate> {
+    let price = price_str
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let available = available_str
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0);
+
+    match (price, available) {
+        (Some(price), Some(available)) => {
+            Some((venue_type, venue_ref, price, available, fee_bps as u32))
+        }
+        _ => {
+            WS_MALFORMED_CANDIDATES.inc();
+            debug!(
+                venue_ref = %venue_ref,
+                price = %price_str,
+                available_amount = %available_str,
+                "broadcaster: skipping malformed liquidity candidate"
+            );
+            None
+        }
+    }
+}
+
+/// Parse every raw row, drop malformed candidates, and sort the survivors by
+/// price asc, then venue_type, then venue_ref for determinism.
+fn build_sorted_candidates(
+    rows: impl IntoIterator<Item = (String, String, String, String, i32)>,
+) -> Vec<VenueCandidate> {
+    let mut candidates: Vec<VenueCandidate> = rows
+        .into_iter()
+        .filter_map(|(venue_type, venue_ref, price, available, fee_bps)| {
+            parse_candidate(venue_type, venue_ref, &price, &available, fee_bps)
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| {
+        a.2.partial_cmp(&b.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    candidates
+}
+
+/// Select the first candidate that can satisfy `amount` (existing selection
+/// semantics: executable liquidity at the lowest valid price).
+fn select_candidate(candidates: &[VenueCandidate], amount: f64) -> Option<VenueCandidate> {
+    candidates
+        .iter()
+        .find(|(_, _, price, avail, _)| *avail >= amount && *price > 0.0)
+        .cloned()
 }
 
 fn asset_path_to_info(asset: &AssetPath) -> AssetInfo {
@@ -571,5 +646,131 @@ mod tests {
         let last = 1.0_f64;
         let new = 1.0 + 0.00009;
         assert!(should_skip_emission(Some(last), new, true));
+    }
+
+    /// Serializes tests that touch [`WS_MALFORMED_CANDIDATES`] so their
+    /// before/after deltas cannot interleave.
+    fn metric_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn malformed_candidate_is_never_selected_and_metric_increments_once() {
+        let _guard = metric_test_lock();
+        let before = WS_MALFORMED_CANDIDATES.get();
+
+        let rows = vec![
+            // Malformed: unparseable price — would previously sort as 0.0 (cheapest).
+            (
+                "sdex".to_string(),
+                "corrupt-venue".to_string(),
+                "not-a-number".to_string(),
+                "100".to_string(),
+                0,
+            ),
+            // Two valid candidates.
+            (
+                "sdex".to_string(),
+                "venue-b".to_string(),
+                "0.1200000".to_string(),
+                "100".to_string(),
+                0,
+            ),
+            (
+                "amm".to_string(),
+                "venue-a".to_string(),
+                "0.1100000".to_string(),
+                "50".to_string(),
+                30,
+            ),
+        ];
+
+        let candidates = build_sorted_candidates(rows);
+
+        // Malformed candidate dropped; valid candidates keep price-asc order.
+        assert_eq!(candidates.len(), 2, "candidates: {:?}", candidates);
+        assert_eq!(candidates[0].1, "venue-a"); // 0.11 first
+        assert_eq!(candidates[1].1, "venue-b"); // 0.12 second
+        assert!(
+            !candidates.iter().any(|(_, vr, ..)| vr == "corrupt-venue"),
+            "malformed candidate must never be selected"
+        );
+
+        // Metric increments exactly once for the single malformed candidate.
+        assert_eq!(
+            WS_MALFORMED_CANDIDATES.get() - before,
+            1,
+            "malformed-candidate metric must increment exactly once"
+        );
+
+        let selected = select_candidate(&candidates, 10.0).expect("valid candidate selectable");
+        assert_eq!(selected.1, "venue-a");
+        assert_ne!(selected.1, "corrupt-venue");
+    }
+
+    #[test]
+    fn zero_negative_and_non_finite_candidates_are_skipped() {
+        let _guard = metric_test_lock();
+
+        let rows = vec![
+            (
+                "sdex".to_string(),
+                "zero-price".to_string(),
+                "0.0".to_string(),
+                "100".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "negative-price".to_string(),
+                "-1.0".to_string(),
+                "100".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "nan-price".to_string(),
+                "NaN".to_string(),
+                "100".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "zero-amount".to_string(),
+                "0.1000000".to_string(),
+                "0.0".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "negative-amount".to_string(),
+                "0.1000000".to_string(),
+                "-5.0".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "infinite-amount".to_string(),
+                "0.1000000".to_string(),
+                "inf".to_string(),
+                0,
+            ),
+            (
+                "sdex".to_string(),
+                "valid".to_string(),
+                "0.1000000".to_string(),
+                "100.0".to_string(),
+                0,
+            ),
+        ];
+
+        let candidates = build_sorted_candidates(rows);
+        assert_eq!(candidates.len(), 1, "candidates: {:?}", candidates);
+        assert_eq!(candidates[0].1, "valid");
+        assert_eq!(
+            select_candidate(&candidates, 10.0).map(|c| c.1),
+            Some("valid".to_string())
+        );
     }
 }

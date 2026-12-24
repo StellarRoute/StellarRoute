@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Card } from '@/components/ui/card';
 import { useSwapI18n } from '@/lib/swap-i18n';
 
@@ -21,71 +21,51 @@ export function MarketDepthChart({
 }: MarketDepthChartProps) {
   const [densityToggle, setDensityToggle] = useState<'Low' | 'High'>('High');
   const { t } = useSwapI18n();
-  const [mounted, setMounted] = useState(false);
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  // --- High Performance Mock Data Generator Fallback ---
+  // Use only the real data passed in; never fabricate orders.
   const activeData = useMemo(() => {
-    if (initialBids?.length > 0 || initialAsks?.length > 0) {
-      return { bids: initialBids, asks: initialAsks };
-    }
-
-    if (!mounted) {
-      return { bids: [], asks: [] };
-    }
-
-    const midPrice = 1.245;
-    const count = densityToggle === 'High' ? 180 : 45;
-    const generatedBids: DepthPoint[] = [];
-    const generatedAsks: DepthPoint[] = [];
-
-    for (let i = 0; i < count; i++) {
-      generatedBids.push({
-        price: midPrice - i * 0.0005 - Math.random() * 0.0002,
-        amount: Math.random() * 2500 + 100,
-        total: 0,
-      });
-      generatedAsks.push({
-        price: midPrice + i * 0.0005 + Math.random() * 0.0002,
-        amount: Math.random() * 2500 + 100,
-        total: 0,
-      });
-    }
-
-    return { bids: generatedBids, asks: generatedAsks };
-  }, [initialBids, initialAsks, densityToggle, mounted]);
+    return { bids: initialBids ?? [], asks: initialAsks ?? [] };
+  }, [initialBids, initialAsks]);
 
   // --- Process & Cumulative Liquidity Accumulation Loops ---
   const { processedBids, processedAsks, maxTotal, minPrice, maxPrice, bidTotal: totalBidDepth, askTotal: totalAskDepth } =
     useMemo(() => {
+      const isFinitePositive = (n: number) => Number.isFinite(n) && n > 0;
+
       let bidTotal = 0;
-      const rawBids = [...activeData.bids].sort((a, b) => b.price - a.price);
+      const rawBids = [...activeData.bids]
+        .map((b) => ({ price: Number(b.price), amount: Number(b.amount) }))
+        .filter((b) => isFinitePositive(b.price) && isFinitePositive(b.amount))
+        .sort((a, b) => b.price - a.price);
       const sortedBids = [];
       for (const b of rawBids) {
-        bidTotal += Number(b.amount);
-        sortedBids.push({ price: Number(b.price), total: bidTotal });
+        bidTotal += b.amount;
+        sortedBids.push({ price: b.price, total: bidTotal });
       }
 
       let askTotal = 0;
-      const rawAsks = [...activeData.asks].sort((a, b) => a.price - b.price);
+      const rawAsks = [...activeData.asks]
+        .map((a) => ({ price: Number(a.price), amount: Number(a.amount) }))
+        .filter((a) => isFinitePositive(a.price) && isFinitePositive(a.amount))
+        .sort((a, b) => a.price - b.price);
       const sortedAsks = [];
       for (const a of rawAsks) {
-        askTotal += Number(a.amount);
-        sortedAsks.push({ price: Number(a.price), total: askTotal });
+        askTotal += a.amount;
+        sortedAsks.push({ price: a.price, total: askTotal });
       }
 
       const maxTotal = Math.max(bidTotal, askTotal, 1);
       const allPrices = [...sortedBids, ...sortedAsks].map((p) => p.price);
 
+      const minPrice = allPrices.length > 0 ? Math.min(...allPrices) : 0;
+      const maxPrice = allPrices.length > 0 ? Math.max(...allPrices) : 1;
+
       return {
         processedBids: sortedBids.reverse(),
         processedAsks: sortedAsks,
         maxTotal,
-        minPrice: Math.min(...allPrices, 1.22),
-        maxPrice: Math.max(...allPrices, 1.27),
+        minPrice,
+        maxPrice,
         bidTotal,
         askTotal,
       };

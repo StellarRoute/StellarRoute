@@ -19,10 +19,10 @@ export interface ValidateIntentResponse {
 
 function isAiAgentEnabled(): boolean {
   if (typeof window !== 'undefined') {
-    const flags = (window as unknown as { __STELLAR_ROUTE_FLAGS__?: Record<string, boolean> })
+    const flags = (window as unknown as { __STELLAR_ROUTE_FLAGS__?: Record<string, unknown> })
       .__STELLAR_ROUTE_FLAGS__;
-    if (flags?.ai_agent !== undefined) {
-      return Boolean(flags.ai_agent);
+    if (typeof flags?.ai_agent === 'boolean') {
+      return flags.ai_agent;
     }
   }
   return process.env.NEXT_PUBLIC_AI_AGENT === 'true' || process.env.NEXT_PUBLIC_AI_AGENT === '1';

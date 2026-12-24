@@ -61,13 +61,14 @@ pub async fn list_artifacts(
     Query(params): Query<ListParams>,
 ) -> Result<Json<ListResponse>> {
     let limit = params.limit.clamp(1, 100);
+    let offset = validate_offset(params.offset)?;
     let artifacts = ReplayArtifact::list(
         state.db.read_pool(),
         params.incident_id.as_deref(),
         params.base.as_deref(),
         params.quote.as_deref(),
         limit,
-        params.offset,
+        offset,
     )
     .await?;
 
@@ -115,6 +116,16 @@ fn parse_uuid(s: &str) -> Result<Uuid> {
     Uuid::parse_str(s).map_err(|_| ApiError::Validation(format!("Invalid artifact ID: {}", s)))
 }
 
+fn validate_offset(offset: i64) -> Result<i64> {
+    if offset < 0 {
+        return Err(ApiError::Validation(format!(
+            "Invalid offset: {} (must be non-negative)",
+            offset
+        )));
+    }
+    Ok(offset)
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -140,5 +151,17 @@ mod tests {
         let params: ListParams = serde_json::from_str("{}").unwrap();
         assert_eq!(params.limit, 20);
         assert_eq!(params.offset, 0);
+    }
+
+    #[test]
+    fn validate_offset_rejects_negative() {
+        let err = validate_offset(-1).unwrap_err();
+        assert!(matches!(err, ApiError::Validation(_)));
+    }
+
+    #[test]
+    fn validate_offset_allows_zero_and_positive() {
+        assert_eq!(validate_offset(0).unwrap(), 0);
+        assert_eq!(validate_offset(42).unwrap(), 42);
     }
 }

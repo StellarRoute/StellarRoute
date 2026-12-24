@@ -460,6 +460,7 @@ impl AppState {
             cctp_runtime: crate::cctp::readiness::CctpRuntime::production_defaults(),
             cctp: None,
             card_config: crate::card::CardConfig::default(),
+            agent_config: crate::agent::AgentConfig::default(),
         };
 
         // Start cache prewarm job if configured via env `PREWARM_PAIRS`.
@@ -621,3 +622,7 @@ mod cctp_bootstrap_tests {
         assert!(!state.cctp_runtime.attestation_verifier.is_ready());
     }
 }
+
+// Redis URLs may use `rediss://` for TLS in AWS and plain `redis://` locally.
+// The redis crate's rustls feature is enabled in Cargo.toml, so both schemes
+// are accepted by `redis::Client::open`.

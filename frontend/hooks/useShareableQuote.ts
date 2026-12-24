@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 export interface ShareableQuoteParams {
@@ -11,6 +11,19 @@ export interface ShareableQuoteParams {
 
 const MAX_URL_LENGTH = 2048;
 const STALE_THRESHOLD_MS = 60_000; // 1 minute
+const STRICT_DECIMAL_PATTERN = /^\d+(?:\.\d+)?$/;
+
+function parseStrictDecimal(raw: string): { value: string; numeric: number } | null {
+  const trimmed = raw.trim();
+  if (!STRICT_DECIMAL_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  return { value: trimmed, numeric };
+}
 
 /**
  * Hook for generating and parsing shareable quote URLs
@@ -21,6 +34,22 @@ export function useShareableQuote() {
   const searchParams = useSearchParams();
   const [isStale, setIsStale] = useState(false);
 
+  // Derive staleness from the current URL's timestamp so navigation to a
+  // fresh, stale, missing, or malformed timestamp link updates the banner.
+  const urlIsStale = useMemo(() => {
+    const timestamp = searchParams.get('ts');
+    if (!timestamp) {
+      return false;
+    }
+    const ts = parseInt(timestamp, 10);
+    if (isNaN(ts)) {
+      return false;
+    }
+    return Date.now() - ts > STALE_THRESHOLD_MS;
+  }, [searchParams]);
+
+  const effectiveIsStale = isStale || urlIsStale;
+
   // Parse current URL params
   const parseParams = useCallback((): ShareableQuoteParams | null => {
     const from = searchParams.get('from');
@@ -28,29 +57,28 @@ export function useShareableQuote() {
     const amount = searchParams.get('amount');
     const slippage = searchParams.get('slippage');
     const side = searchParams.get('side') || searchParams.get('type');
-    const timestamp = searchParams.get('ts');
 
     // Validate required params
     if (!from || !to || !amount) {
       return null;
     }
 
-    // Sanitize and validate amount
-    if (amount.includes('-')) {
-      return null;
-    }
-    const sanitizedAmount = amount.replace(/[^0-9.]/g, '');
-    if (!sanitizedAmount || parseFloat(sanitizedAmount) <= 0) {
+    // Strictly validate amount without stripping/rewriting malformed characters
+    const parsedAmount = parseStrictDecimal(amount);
+    if (!parsedAmount || parsedAmount.numeric <= 0) {
       return null;
     }
 
-    // Sanitize and validate slippage
+    // Strictly validate slippage if provided
     let sanitizedSlippage: string | undefined;
     if (slippage) {
-      sanitizedSlippage = slippage.replace(/[^0-9.]/g, '');
-      const slippageNum = parseFloat(sanitizedSlippage);
-      if (slippageNum < 0 || slippageNum > 50) {
-        sanitizedSlippage = undefined;
+      const parsedSlippage = parseStrictDecimal(slippage);
+      if (
+        parsedSlippage &&
+        parsedSlippage.numeric >= 0 &&
+        parsedSlippage.numeric <= 50
+      ) {
+        sanitizedSlippage = parsedSlippage.value;
       }
     }
 
@@ -60,18 +88,10 @@ export function useShareableQuote() {
       sanitizedSide = side;
     }
 
-    // Check staleness
-    if (timestamp) {
-      const ts = parseInt(timestamp, 10);
-      if (!isNaN(ts) && Date.now() - ts > STALE_THRESHOLD_MS) {
-        setIsStale(true);
-      }
-    }
-
     return {
       from,
       to,
-      amount: sanitizedAmount,
+      amount: parsedAmount.value,
       slippage: sanitizedSlippage,
       side: sanitizedSide,
     };
@@ -151,6 +171,6 @@ export function useShareableQuote() {
     applyParams,
     clearParams,
     refreshQuote,
-    isStale,
+    isStale: effectiveIsStale,
   };
 }

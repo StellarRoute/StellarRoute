@@ -73,15 +73,56 @@ describe('useShareableQuote', () => {
       expect(params?.side).toBe('buy');
     });
 
-    it('sanitizes amount with invalid characters', () => {
+    it('rejects malformed amount with trailing non-numeric characters', () => {
       mockSearchParams.set('from', 'native');
       mockSearchParams.set('to', 'USDC:GABC');
       mockSearchParams.set('amount', '100.5abc');
 
       const { result } = renderHook(() => useShareableQuote());
+      expect(result.current.parseParams()).toBeNull();
+    });
+
+    it('rejects dotted decimals, partial decimals, and exponent notation for amount', () => {
+      const malformedAmounts = ['1.2.3', '1..5', '.5', '10.', '.', '1e5', '1E-3', '1e+2'];
+
+      for (const amount of malformedAmounts) {
+        mockSearchParams.clear();
+        mockSearchParams.set('from', 'native');
+        mockSearchParams.set('to', 'USDC:GABC');
+        mockSearchParams.set('amount', amount);
+
+        const { result } = renderHook(() => useShareableQuote());
+        expect(result.current.parseParams()).toBeNull();
+      }
+    });
+
+    it('preserves a valid seven-decimal amount exactly', () => {
+      mockSearchParams.set('from', 'native');
+      mockSearchParams.set('to', 'USDC:GABC');
+      mockSearchParams.set('amount', '0.1234567');
+
+      const { result } = renderHook(() => useShareableQuote());
       const params = result.current.parseParams();
 
-      expect(params?.amount).toBe('100.5');
+      expect(params?.amount).toBe('0.1234567');
+    });
+
+    it('rejects malformed slippage without rewriting it', () => {
+      const malformedSlippages = ['0.5abc', '1.2.3', '.5', '1.', '1e1', '-0.5'];
+
+      for (const slippage of malformedSlippages) {
+        mockSearchParams.clear();
+        mockSearchParams.set('from', 'native');
+        mockSearchParams.set('to', 'USDC:GABC');
+        mockSearchParams.set('amount', '100');
+        mockSearchParams.set('slippage', slippage);
+
+        const { result } = renderHook(() => useShareableQuote());
+        const params = result.current.parseParams();
+
+        expect(params?.amount).toBe('100');
+        expect(params?.slippage).toBeUndefined();
+      }
     });
 
     it('returns null for negative amount', () => {

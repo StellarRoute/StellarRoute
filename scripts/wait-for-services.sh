@@ -47,7 +47,13 @@ redis_ready() {
 }
 
 api_ready() {
-    curl -sf "http://127.0.0.1:${API_PORT}/health" >/dev/null 2>&1
+    local remaining="$1"
+    if (( remaining <= 0 )); then
+        return 1
+    fi
+    local max_time=$(( remaining < 5 ? remaining : 5 ))
+    local connect_timeout=$(( max_time < 2 ? max_time : 2 ))
+    curl -sf --connect-timeout "${connect_timeout}" --max-time "${max_time}" "http://127.0.0.1:${API_PORT}/health" >/dev/null 2>&1
 }
 
 print_status() {
@@ -73,7 +79,8 @@ while (( SECONDS < deadline )); do
     redis_ready    && redis_ok=true
 
     if [[ "${WAIT_FOR_API}" == "true" ]]; then
-        api_ready && api_ok=true
+        remaining=$((deadline - SECONDS))
+        api_ready "${remaining}" && api_ok=true
 
         if [[ "${postgres_ok}" == "true" && "${redis_ok}" == "true" && "${api_ok}" == "true" ]]; then
             echo "[OK] Postgres, Redis, and API are ready."
@@ -88,7 +95,12 @@ while (( SECONDS < deadline )); do
         echo "Still waiting: postgres=${postgres_ok}, redis=${redis_ok}"
     fi
 
-    sleep "${SLEEP_SECONDS}"
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        break
+    fi
+    sleep_for=$(( remaining < SLEEP_SECONDS ? remaining : SLEEP_SECONDS ))
+    sleep "${sleep_for}"
 done
 
 echo "[ERROR] Timed out after ${TIMEOUT_SECONDS}s." >&2

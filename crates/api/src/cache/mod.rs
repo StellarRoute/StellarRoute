@@ -224,11 +224,15 @@ impl CacheManager {
         json: &str,
         ttl: Duration,
     ) -> Result<bool, RedisError> {
-        match self
-            .client
-            .set_ex::<_, _, ()>(key, json, ttl.as_secs())
-            .await
-        {
+        let Some(client) = self.client.as_mut() else {
+            warn!(
+                "Redis unavailable during cache store for {}: simulated outage",
+                key
+            );
+            self.record_unavailable("set_json");
+            return Ok(false);
+        };
+        match client.set_ex::<_, _, ()>(key, json, ttl.as_secs()).await {
             Ok(()) => {
                 debug!("Cached raw JSON key: {} with TTL: {:?}", key, ttl);
                 Ok(true)

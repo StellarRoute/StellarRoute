@@ -32,6 +32,28 @@ export function OfframpQuoteSummary({
     );
   }
 
+  if (quote.belowDisplayMinimum) {
+    return (
+      <div
+        className={cn(
+          'rounded-2xl border border-amber-500/40 bg-amber-500/5 px-5 py-6 text-center',
+          className,
+        )}
+        data-testid="offramp-quote-below-minimum"
+      >
+        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.22em] text-amber-600 dark:text-amber-400">
+          Below minimum payout
+        </p>
+        <p className="mt-1 font-display text-base font-semibold text-foreground">
+          Amount is below the ₦0.01 minimum payout preview
+        </p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Enter a larger {quote.sourceSymbol} amount to see an indicative Naira quote.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(

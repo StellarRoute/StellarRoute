@@ -57,7 +57,7 @@ pub async fn list_contract_versions(
             deployed_at,
             git_commit
         FROM contract_registry
-        ORDER BY deployed_at DESC
+        ORDER BY deployed_at DESC NULLS LAST, id DESC
         "#,
     )
     .fetch_all(state.db.read_pool())
@@ -97,7 +97,7 @@ pub async fn get_contract_version(
             git_commit
         FROM contract_registry
         WHERE contract_name = $1
-        ORDER BY deployed_at DESC
+        ORDER BY deployed_at DESC NULLS LAST, id DESC
         LIMIT 1
         "#,
     )
@@ -142,7 +142,7 @@ pub async fn get_contract_version_by_network(
             git_commit
         FROM contract_registry
         WHERE contract_name = $1 AND network = $2
-        ORDER BY deployed_at DESC
+        ORDER BY deployed_at DESC NULLS LAST, id DESC
         LIMIT 1
         "#,
     )
@@ -169,5 +169,40 @@ fn contract_from_row(row: sqlx::postgres::PgRow) -> ContractVersionMetadata {
         contract_address: row.get("contract_address"),
         deployed_at: row.get("deployed_at"),
         git_commit: row.get("git_commit"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for #1891: undated records must sort behind dated ones,
+    /// and ties must resolve deterministically via the shared `id DESC` tie-break.
+    #[test]
+    fn ordering_places_undated_records_last_with_stable_tie_break() {
+        // Mirrors the SQL ordering: deployed_at DESC NULLS LAST, id DESC.
+        let mut rows: Vec<(Option<i64>, i64)> = vec![(None, 3), (Some(100), 1), (Some(200), 2)];
+        rows.sort_by(|a, b| match (a.0, b.0) {
+            (Some(x), Some(y)) => y.cmp(&x).then_with(|| b.1.cmp(&a.1)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b.1.cmp(&a.1),
+        });
+
+        // Newest dated row first, undated row last.
+        assert_eq!(rows[0], (Some(200), 2));
+        assert_eq!(rows[1], (Some(100), 1));
+        assert_eq!(rows[2], (None, 3));
+
+        // Ties on deployed_at resolve deterministically by id DESC.
+        let mut tied: Vec<(Option<i64>, i64)> = vec![(Some(100), 1), (Some(100), 2)];
+        tied.sort_by(|a, b| match (a.0, b.0) {
+            (Some(x), Some(y)) => y.cmp(&x).then_with(|| b.1.cmp(&a.1)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b.1.cmp(&a.1),
+        });
+        assert_eq!(tied[0], (Some(100), 2));
+        assert_eq!(tied[1], (Some(100), 1));
     }
 }

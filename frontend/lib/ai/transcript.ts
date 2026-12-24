@@ -1,38 +1,112 @@
 export interface TranscriptMessage {
-  id: string;
-  intentId: string;
+  role: string;
   content: string;
-  timestamp: number;
+  [key: string]: unknown;
 }
 
-const TRANSCRIPT_STORAGE_KEY = 'stellar_route_ai_transcript';
+export interface Transcript {
+  messages: TranscriptMessage[];
+  [key: string]: unknown;
+}
 
-export function saveTranscript(messages: TranscriptMessage[]): void {
-  if (typeof window === 'undefined') return;
+const STORAGE_KEY = 'stellarroute:ai:transcript';
+
+/** Maximum number of recent messages persisted to browser storage. */
+export const MAX_PERSISTED_MESSAGES = 50;
+
+/** Maximum serialized byte size persisted to browser storage. */
+export const MAX_PERSISTED_BYTES = 64 * 1024;
+
+function getStorage(): Storage | null {
   try {
-    localStorage.setItem(TRANSCRIPT_STORAGE_KEY, JSON.stringify(messages));
-  } catch (error) {
-    console.error('Failed to save transcript to localStorage:', error);
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return null;
+    }
+    return window.localStorage;
+  } catch {
+    return null;
   }
 }
 
-export function loadTranscript(): TranscriptMessage[] {
-  if (typeof window === 'undefined') return [];
+function byteLength(value: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).length;
+  }
+  return value.length;
+}
+
+/**
+ * Bound a transcript to the most recent intact messages while preserving
+ * chronological order and keeping the serialized payload within limits.
+ */
+export function boundTranscript(
+  transcript: Transcript,
+  maxMessages: number = MAX_PERSISTED_MESSAGES,
+  maxBytes: number = MAX_PERSISTED_BYTES,
+): Transcript {
+  const messages = Array.isArray(transcript.messages) ? transcript.messages : [];
+  const recent = messages.slice(-Math.max(0, maxMessages));
+
+  let bounded = { ...transcript, messages: recent };
+  let serialized = JSON.stringify(bounded);
+
+  while (bounded.messages.length > 0 && byteLength(serialized) > maxBytes) {
+    bounded = { ...bounded, messages: bounded.messages.slice(1) };
+    serialized = JSON.stringify(bounded);
+  }
+
+  return bounded;
+}
+
+export function saveTranscript(transcript: Transcript): void {
+  const storage = getStorage();
+  if (!storage) {
+    return;
+  }
+
+  const bounded = boundTranscript(transcript);
   try {
-    const stored = localStorage.getItem(TRANSCRIPT_STORAGE_KEY);
-    if (!stored) return [];
-    return JSON.parse(stored) as TranscriptMessage[];
-  } catch (error) {
-    console.error('Failed to load transcript from localStorage:', error);
-    return [];
+    storage.setItem(STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Storage quota exceeded; avoid leaving a stale transcript as the only copy.
+    try {
+      storage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
+export function loadTranscript(): Transcript | null {
+  const storage = getStorage();
+  if (!storage) {
+    return null;
+  }
+
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Transcript;
+    if (!parsed || !Array.isArray(parsed.messages)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
   }
 }
 
 export function clearTranscript(): void {
-  if (typeof window === 'undefined') return;
+  const storage = getStorage();
+  if (!storage) {
+    return;
+  }
+
   try {
-    localStorage.removeItem(TRANSCRIPT_STORAGE_KEY);
-  } catch (error) {
-    console.error('Failed to clear transcript from localStorage:', error);
+    storage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
   }
 }

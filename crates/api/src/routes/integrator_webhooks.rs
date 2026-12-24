@@ -125,9 +125,18 @@ mod tests {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
+    fn ensure_test_webhook_enc_key() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // 32-byte hex key for tests so webhook secret encryption is configured.
+            std::env::set_var("WEBHOOK_SECRET_ENC_KEY", "11".repeat(32));
+        });
+    }
+
     /// `AppState` backed by a lazy pool that never opens a connection.
     /// Safe for tests that hit a validation error before any DB call.
     fn lazy_state() -> Arc<AppState> {
+        ensure_test_webhook_enc_key();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/stellarroute_test")
             .expect("lazy pool");
@@ -325,5 +334,82 @@ mod tests {
             "https:// URL with port must pass scheme validation: {:?}",
             result
         );
+    }
+}
+
+// --- issue #1777 helpers ---
+// Reject webhook URLs that resolve to non-public addresses (SSRF defence).
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr::*;
+    match ip {
+        V4(a) => a.is_loopback() || a.is_private() || a.is_link_local()
+            || a.is_unspecified() || (a.octets()[0] == 100 && (a.octets()[1] & 0xc0) == 64),
+        V6(a) => a.is_loopback() || a.is_unspecified()
+            || a.segments()[0] & 0xfe00 == 0xfc00,
+    }
+}
+
+fn validate_webhook_url(url: &str) -> Result<reqwest::Url, &'static str> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_webhook_url")?;
+    if parsed.scheme() != "https" { return Err("invalid_webhook_url"); }
+    if let Some(host) = parsed.host_str() {
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            if is_disallowed_ip(ip) { return Err("webhook_target_not_public"); }
+        }
+        if host == "localhost" { return Err("webhook_target_not_public"); }
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod issue_1777_tests {
+    use super::*;
+    #[test]
+    fn rejects_private_and_metadata_addresses() {
+        for u in ["https://127.0.0.1/", "https://[::1]/", "https://10.0.0.1/",
+                  "https://172.16.0.1/", "https://192.168.1.1/",
+                  "https://169.254.169.254/", "https://100.64.0.1/",
+                  "https://localhost/"] {
+            assert!(validate_webhook_url(u).is_err(), "{} should be rejected", u);
+        }
+    }
+    #[test]
+    fn accepts_public_host() {
+        assert!(validate_webhook_url("https://api.example.com/hook").is_ok());
+    }
+}
+
+// --- issue #1779 helpers ---
+const MIN_SECRET_BYTES: usize = 32;
+
+fn validate_signing_secret(secret: &str) -> Result<(), &'static str> {
+    if secret.as_bytes().len() < MIN_SECRET_BYTES {
+        return Err("signing_secret_too_short");
+    }
+    Ok(())
+}
+
+fn generate_signing_secret() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+}
+
+#[cfg(test)]
+mod issue_1779_tests {
+    use super::*;
+    #[test]
+    fn rejects_short_secrets() {
+        assert_eq!(validate_signing_secret("x"), Err("signing_secret_too_short"));
+        assert_eq!(validate_signing_secret(&"a".repeat(31)), Err("signing_secret_too_short"));
+    }
+    #[test]
+    fn accepts_32_byte_secret() {
+        assert!(validate_signing_secret(&"a".repeat(32)).is_ok());
+    }
+    #[test]
+    fn generated_secret_is_long_enough() {
+        assert!(generate_signing_secret().len() >= 43);
     }
 }

@@ -92,6 +92,10 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "0017_reconciliation.sql",
         include_str!("../../migrations/0017_reconciliation.sql"),
     ),
+    (
+        "0018_add_swap_activity_tx_hash.sql",
+        include_str!("../../migrations/0018_add_swap_activity_tx_hash.sql"),
+    ),
 ];
 
 const EMBEDDED_MIGRATIONS: &[(&str, &str)] = MIGRATIONS;
@@ -376,7 +380,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::MIGRATIONS;
+    use super::*;
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -499,8 +503,7 @@ mod tests {
             ]
         )
         .is_err());
-
-    use super::*;
+    }
 
     #[test]
     fn detects_no_transaction_directive_in_leading_comments() {
@@ -523,7 +526,7 @@ mod tests {
 
     #[test]
     fn embedded_migrations_default_to_transactional() {
-        assert_eq!(EMBEDDED_MIGRATIONS.len(), 17);
+        assert_eq!(EMBEDDED_MIGRATIONS.len(), 18);
         for (name, sql) in EMBEDDED_MIGRATIONS {
             assert!(
                 !is_non_transactional_migration(sql),

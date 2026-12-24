@@ -506,3 +506,5 @@ This project is part of the **Stellar open-source ecosystem** and actively parti
 
 <!-- handsoff-issue-1808 -->
 - #1808: [contracts] SC-08 Contract tests for cancel_proposal entrypoint permissions
+<!-- handsoff-issue-1864 -->
+- #1864: [sdk] Honor HTTP-date Retry-After in the JavaScript SDK

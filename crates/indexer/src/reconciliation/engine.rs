@@ -161,6 +161,7 @@ impl ReconciliationEngine {
             id: run_id,
             started_at,
             completed_at,
+            dry_run: true,
             checks_executed,
             checks_passed,
             checks_failed,
@@ -173,6 +174,7 @@ impl ReconciliationEngine {
             successful_repairs: 0,
             failed_repairs: 0,
             duration_ms,
+            dry_run: true,
         };
 
         info!(
@@ -280,6 +282,7 @@ mod tests {
             id: Uuid::new_v4(),
             started_at: Utc::now(),
             completed_at: Utc::now(),
+            dry_run: false,
             checks_executed: 5,
             checks_passed: 3,
             checks_failed: 2,
@@ -289,6 +292,7 @@ mod tests {
             successful_repairs: 1,
             failed_repairs: 0,
             duration_ms: 100,
+            dry_run: false,
         };
 
         assert_eq!(run.checks_executed, 5);

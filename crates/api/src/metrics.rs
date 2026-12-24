@@ -337,13 +337,15 @@ pub fn redis_error_total() -> u64 {
 /// Record successful audit export rows.
 pub fn record_audit_export_success(rows: i64) {
     if rows > 0 {
-        AUDIT_EXPORT_ROWS.with_label_values(&[]).inc_by(rows as u64);
+        AUDIT_EXPORT_ROWS
+            .with_label_values::<&str>(&[])
+            .inc_by(rows as u64);
     }
 }
 
 /// Record a failed audit export run.
 pub fn record_audit_export_failure() {
-    AUDIT_EXPORT_FAILURES.with_label_values(&[]).inc();
+    AUDIT_EXPORT_FAILURES.with_label_values::<&str>(&[]).inc();
 }
 
 /// Record an audit export alert condition.

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { TransactionRecord, TransactionStatus } from '@/types/transaction';
 
@@ -38,8 +38,15 @@ export function useTransactionHistory(walletAddress: string | null) {
     }
   });
 
+  // Tracks which address the in-memory `transactions` currently belong to.
+  // Hydration and persistence are only allowed to touch storage for this owner,
+  // preventing a render after an address switch from writing the previous
+  // account's records under the new account's key.
+  const ownerRef = useRef<string | null>(walletAddress);
+
   // Re-sync if walletAddress changes
   useEffect(() => {
+    ownerRef.current = walletAddress;
     if (!walletAddress) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setTransactions([]);
@@ -61,7 +68,11 @@ export function useTransactionHistory(walletAddress: string | null) {
   // Save to local storage whenever transactions change
   useEffect(() => {
     if (!walletAddress) return;
-    
+    // Only persist when the in-memory records belong to the current address.
+    // After an address switch, this effect runs before the hydration effect
+    // commits the new account's records, so skip the stale write.
+    if (ownerRef.current !== walletAddress) return;
+
     try {
       localStorage.setItem(
         `${STORAGE_KEY}_${walletAddress}`,

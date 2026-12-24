@@ -1444,12 +1444,12 @@ fn test_threshold_boundary_conditions() {
     // Test threshold 0 (invalid)
     let (admin3, _, client3) = deploy_router(&env);
     let result = client3.try_migrate_to_multisig(&admin3, &signers, &0_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::InvalidThreshold)));
 
     // Test threshold 4 (invalid, exceeds signer count)
     let (admin4, _, client4) = deploy_router(&env);
     let result2 = client4.try_migrate_to_multisig(&admin4, &signers, &4_u32, &10000_u64, &None);
-    assert_eq!(result2, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result2, Err(Ok(ContractError::InvalidThreshold)));
 }
 
 #[test]
@@ -1462,7 +1462,7 @@ fn test_duplicate_signers_in_migration() {
     signers.push_back(s1); // duplicate
 
     let result = client.try_migrate_to_multisig(&admin, &signers, &1_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::DuplicateSigner)));
 }
 
 #[test]
@@ -1472,7 +1472,7 @@ fn test_empty_signers_list() {
     let signers = Vec::new(&env); // empty
 
     let result = client.try_migrate_to_multisig(&admin, &signers, &1_u32, &10000_u64, &None);
-    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(result, Err(Ok(ContractError::InvalidThreshold)));
 }
 
 #[test]
@@ -1836,6 +1836,56 @@ fn test_cancel_upgrade_clears_pending_state() {
     assert!(client
         .try_propose_upgrade(&admin, &new_hash2, &execute_after)
         .is_ok());
+}
+
+#[test]
+fn test_get_version_at_records_genesis_and_upgrades_but_not_cancelled_upgrades() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+
+    let genesis = client
+        .get_version_at(&0)
+        .expect("genesis version is recorded");
+    assert_eq!(genesis.upgraded_at, 0);
+    assert_eq!(genesis.wasm_hash, client.get_version().wasm_hash);
+
+    let first_hash = BytesN::from_array(&env, &[0x51; 32]);
+    let first_proposal_seq = current_seq(&env);
+    client.propose_upgrade(&admin, &first_hash, &(first_proposal_seq + 100));
+    env.ledger().with_mut(|ledger| {
+        ledger.sequence_number =
+            (first_proposal_seq + crate::upgrade::MIN_DELAY_LEDGERS + 1) as u32;
+    });
+    client.execute_upgrade(&admin);
+
+    let first_upgrade_seq = current_seq(&env);
+    let first_upgrade = client
+        .get_version_at(&(first_upgrade_seq as u64))
+        .expect("executed upgrade is recorded");
+    assert_eq!(first_upgrade.wasm_hash, first_hash);
+    assert_eq!(
+        client.get_version_at(&((first_upgrade_seq - 1) as u64)),
+        None
+    );
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number = (first_upgrade_seq + 1) as u32);
+    assert_eq!(
+        client.get_version_at(&((first_upgrade_seq + 1) as u64)),
+        None
+    );
+    let second_hash = BytesN::from_array(&env, &[0x52; 32]);
+    client.propose_upgrade(&admin, &second_hash, &((first_upgrade_seq + 100) as u64));
+    client.cancel_upgrade(&admin);
+    assert_eq!(client.get_version_at(&(current_seq(&env) as u64)), None);
+    assert_eq!(client.get_version().wasm_hash, first_hash);
+    assert_eq!(
+        client
+            .get_version_at(&(first_upgrade_seq as u64))
+            .unwrap()
+            .wasm_hash,
+        first_hash
+    );
 }
 
 #[test]
@@ -2797,32 +2847,68 @@ fn make_mev_config_for_commit_tests() -> crate::types::MevConfig {
         rate_limit_window_ledgers: 100,
         rate_limit_max_swaps: 5,
         commitment_required_above: 100_000,
+        min_reveal_delay_ledgers: 2,
     }
 }
 
-fn compute_test_commitment_hash(
-    env: &Env,
-    amount_in: i128,
-    min_amount_out: i128,
-    deadline: u64,
-    salt: &BytesN<32>,
-) -> BytesN<32> {
-    let mut payload = soroban_sdk::Bytes::new(env);
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &amount_in.to_be_bytes(),
-    ));
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &min_amount_out.to_be_bytes(),
-    ));
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &deadline.to_be_bytes(),
-    ));
-    let salt_bytes: soroban_sdk::Bytes = salt.clone().into();
-    payload.append(&salt_bytes);
-    env.crypto().sha256(&payload).into()
+#[test]
+fn test_reclaim_commitment_rejects_early_non_owner_and_repeat_calls() {
+    let env = setup_env();
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 100);
+    let (_, _, client) = deploy_router(&env);
+    client.configure_mev(&make_mev_config_for_commit_tests());
+
+    let sender = Address::generate(&env);
+    let other = Address::generate(&env);
+    let hash = BytesN::from_array(&env, &[0xD1; 32]);
+    client.commit_swap(&sender, &hash, &Asset::Native, &100_000);
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 200);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::ExecutionTooEarly))
+    );
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 201);
+    assert_eq!(
+        client.try_reclaim_commitment(&other, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+    assert_eq!(client.reclaim_commitment(&sender, &hash), 100_000);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+}
+
+#[test]
+fn test_reclaim_commitment_after_reveal_returns_commitment_not_found() {
+    let env = setup_env();
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 100);
+    let (_, _, client) = deploy_router(&env);
+    client.configure_mev(&make_mev_config_for_commit_tests());
+
+    let pool = deploy_mock_pool(&env);
+    client.register_pool(&pool);
+    let sender = Address::generate(&env);
+    let amount_in = 150_000;
+    let params = swap_params_for(
+        &env,
+        make_route(&env, &pool, 1),
+        amount_in,
+        0,
+        current_seq(&env) + 100,
+    );
+    let salt = BytesN::from_array(&env, &[0xD2; 32]);
+    let hash = client.compute_commitment_hash(&sender, &params, &salt);
+    client.commit_swap(&sender, &hash, &Asset::Native, &amount_in);
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 102);
+    client.reveal_and_execute(&sender, &params, &salt);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
 }
 
 #[test]
@@ -2841,30 +2927,6 @@ fn test_commit_swap_second_address_same_hash_cannot_block_original_sender() {
     let min_out: i128 = 0;
     let deadline = current_seq(&env) + 200;
     let salt = BytesN::from_array(&env, &[0xAB; 32]);
-    let commitment_hash = compute_test_commitment_hash(&env, amount_in, min_out, deadline, &salt);
-
-    // Alice submits her commitment.
-    client.commit_swap(&alice, &commitment_hash, &amount_in);
-
-    // Attacker observes Alice's commitment_hash on-ledger and submits the exact
-    // same hash with a dust deposit_amount from their own address.
-    client.commit_swap(&attacker, &commitment_hash, &1);
-
-    // A bystander who never committed cannot reveal Alice's commitment.
-    let bystander_params = swap_params_for(
-        &env,
-        make_route(&env, &pool, 1),
-        amount_in,
-        min_out,
-        deadline,
-    );
-    assert_eq!(
-        client.try_reveal_and_execute(&bystander, &bystander_params, &salt),
-        Err(Ok(ContractError::CommitmentNotFound))
-    );
-
-    // Alice's commitment remains intact under (alice, commitment_hash) and
-    // reveals + executes cleanly without InvalidReveal griefing.
     let alice_params = swap_params_for(
         &env,
         make_route(&env, &pool, 1),
@@ -2872,6 +2934,23 @@ fn test_commit_swap_second_address_same_hash_cannot_block_original_sender() {
         min_out,
         deadline,
     );
+    let commitment_hash = client.compute_commitment_hash(&alice, &alice_params, &salt);
+
+    // Alice submits her commitment.
+    client.commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in);
+
+    // Attacker observes Alice's commitment_hash on-ledger and submits the exact
+    // same hash with a dust deposit_amount from their own address.
+    client.commit_swap(&attacker, &commitment_hash, &Asset::Native, &1);
+
+    // A bystander who never committed cannot reveal Alice's commitment.
+    assert_eq!(
+        client.try_reveal_and_execute(&bystander, &alice_params, &salt),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+
+    // Alice's commitment remains intact under (alice, commitment_hash) and
+    // reveals + executes cleanly without InvalidReveal griefing.
     let result = client.reveal_and_execute(&alice, &alice_params, &salt);
     assert_eq!(result.amount_in, amount_in);
     assert!(result.amount_out > 0);
@@ -2898,25 +2977,6 @@ fn test_commit_swap_recommit_unexpired_fails_with_commitment_already_exists() {
     let min_out: i128 = 0;
     let deadline: u64 = 1_000;
     let salt = BytesN::from_array(&env, &[0xCD; 32]);
-    let commitment_hash = compute_test_commitment_hash(&env, amount_in, min_out, deadline, &salt);
-
-    client.commit_swap(&alice, &commitment_hash, &amount_in);
-
-    // Re-committing at the same ledger fails with CommitmentAlreadyExists.
-    assert_eq!(
-        client.try_commit_swap(&alice, &commitment_hash, &amount_in),
-        Err(Ok(ContractError::CommitmentAlreadyExists))
-    );
-
-    // Re-committing right at the expiry boundary (sequence == expires_at == 600)
-    // is still unexpired and must also fail with CommitmentAlreadyExists.
-    env.ledger().with_mut(|li| li.sequence_number = 600);
-    assert_eq!(
-        client.try_commit_swap(&alice, &commitment_hash, &amount_in),
-        Err(Ok(ContractError::CommitmentAlreadyExists))
-    );
-
-    // Alice can still reveal at the boundary ledger (600 <= expires_at).
     let params = swap_params_for(
         &env,
         make_route(&env, &pool, 1),
@@ -2924,12 +2984,31 @@ fn test_commit_swap_recommit_unexpired_fails_with_commitment_already_exists() {
         min_out,
         deadline,
     );
+    let commitment_hash = client.compute_commitment_hash(&alice, &params, &salt);
+
+    client.commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in);
+
+    // Re-committing at the same ledger fails with CommitmentAlreadyExists.
+    assert_eq!(
+        client.try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in),
+        Err(Ok(ContractError::CommitmentAlreadyExists))
+    );
+
+    // Re-committing right at the expiry boundary (sequence == expires_at == 600)
+    // is still unexpired and must also fail with CommitmentAlreadyExists.
+    env.ledger().with_mut(|li| li.sequence_number = 600);
+    assert_eq!(
+        client.try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in),
+        Err(Ok(ContractError::CommitmentAlreadyExists))
+    );
+
+    // Alice can still reveal at the boundary ledger (600 <= expires_at).
     let result = client.reveal_and_execute(&alice, &params, &salt);
     assert_eq!(result.amount_in, amount_in);
 
     // Once consumed, Alice can commit the same hash again if desired.
     assert!(client
-        .try_commit_swap(&alice, &commitment_hash, &amount_in)
+        .try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in)
         .is_ok());
 }
 
@@ -2943,11 +3022,13 @@ fn test_commit_swap_allows_recommit_after_expiry_and_preserves_error_codes() {
 
     let alice = Address::generate(&env);
     let hash = BytesN::from_array(&env, &[0xEF; 32]);
-    client.commit_swap(&alice, &hash, &100_000);
+    client.commit_swap(&alice, &hash, &Asset::Native, &100_000);
 
     // Advance past expiry (201 > 200) and verify re-commit succeeds.
     env.ledger().with_mut(|li| li.sequence_number = 201);
-    assert!(client.try_commit_swap(&alice, &hash, &100_000).is_ok());
+    assert!(client
+        .try_commit_swap(&alice, &hash, &Asset::Native, &100_000)
+        .is_ok());
 
     // Verify existing error numbers remain completely unchanged and new variant is appended.
     assert_eq!(ContractError::NotInitialized as u32, 1);
@@ -2961,4 +3042,265 @@ fn test_commit_swap_allows_recommit_after_expiry_and_preserves_error_codes() {
     assert_eq!(ContractError::RateLimitExceeded as u32, 94);
     assert_eq!(ContractError::InvalidFeeConfig as u32, 100);
     assert_eq!(ContractError::CommitmentAlreadyExists as u32, 101);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ── Guardian pause, admin gating, resource estimates, cancel (#1805–#1808) ───
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 2-of-3 multisig router with a configured guardian.
+/// Returns (signer1, signer2, signer3, admin, guardian, client).
+fn deploy_multisig_router_with_guardian(
+    env: &Env,
+) -> (Address, Address, Address, Address, Address, StellarRouteClient<'_>) {
+    let (admin, _fee_to, client) = deploy_router(env);
+    let s1 = Address::generate(env);
+    let s2 = Address::generate(env);
+    let s3 = Address::generate(env);
+    let guardian = Address::generate(env);
+
+    let mut signers = Vec::new(env);
+    signers.push_back(s1.clone());
+    signers.push_back(s2.clone());
+    signers.push_back(s3.clone());
+
+    client.migrate_to_multisig(&admin, &signers, &2_u32, &10_000_u64, &Some(guardian.clone()));
+    (s1, s2, s3, admin, guardian, client)
+}
+
+// ── #1805 guardian_pause authorization ───────────────────────────────────────
+
+#[test]
+fn test_guardian_pause_by_guardian_pauses_router() {
+    let env = setup_env();
+    let (_s1, _s2, _s3, _admin, guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    assert!(!client.is_paused());
+    client.guardian_pause(&guardian);
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_rejects_non_guardian() {
+    let env = setup_env();
+    let (s1, _s2, _s3, _admin, _guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    let outsider = Address::generate(&env);
+    assert_eq!(
+        client.try_guardian_pause(&outsider),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    // Being a governance signer does not make you the guardian.
+    assert_eq!(
+        client.try_guardian_pause(&s1),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_rejects_when_no_guardian_configured() {
+    let env = setup_env();
+    let (s1, _s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    assert_eq!(
+        client.try_guardian_pause(&s1),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_unpause_still_requires_governance() {
+    let env = setup_env();
+    let (s1, s2, _s3, admin, guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    client.guardian_pause(&guardian);
+    assert!(client.is_paused());
+
+    // Neither the old admin nor the guardian can unpause directly in multisig mode.
+    assert_eq!(client.try_unpause(&admin), Err(Ok(ContractError::UseGovernance)));
+    assert_eq!(client.try_unpause(&guardian), Err(Ok(ContractError::UseGovernance)));
+    assert!(client.is_paused());
+
+    // A 2-of-3 Unpause proposal does.
+    let id = client.propose(&s1, &ProposalAction::Unpause);
+    assert!(client.is_paused());
+    client.approve_proposal(&s2, &id);
+    assert!(!client.is_paused());
+}
+
+// ── #1806 set_whitelist / update_known_price admin gating ────────────────────
+
+#[test]
+fn test_set_whitelist_admin_succeeds_and_is_recorded() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+    let trader = Address::generate(&env);
+
+    client.set_whitelist(&trader, &true);
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, admin);
+    assert!(env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+
+    client.set_whitelist(&trader, &false);
+    assert!(!env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+}
+
+#[test]
+fn test_set_whitelist_without_admin_auth_fails() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let trader = Address::generate(&env);
+
+    env.set_auths(&[]);
+    assert!(client.try_set_whitelist(&trader, &true).is_err());
+    assert!(!env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+}
+
+#[test]
+fn test_update_known_price_admin_succeeds_and_is_recorded() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    client.update_known_price(&token_a, &token_b, &1_234_567);
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, admin);
+    let stored = env.as_contract(&client.address, || {
+        crate::storage::get_latest_known_price(&env, &token_a, &token_b)
+    });
+    assert_eq!(stored, Some(1_234_567));
+}
+
+#[test]
+fn test_update_known_price_without_admin_auth_fails() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    env.set_auths(&[]);
+    assert!(client.try_update_known_price(&token_a, &token_b, &1).is_err());
+    let stored = env.as_contract(&client.address, || {
+        crate::storage::get_latest_known_price(&env, &token_a, &token_b)
+    });
+    assert_eq!(stored, None);
+}
+
+#[test]
+fn test_admin_gated_setters_do_not_alter_mev_config() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let config = make_mev_config_for_commit_tests();
+    client.configure_mev(&config);
+
+    client.set_whitelist(&Address::generate(&env), &true);
+    client.update_known_price(&Address::generate(&env), &Address::generate(&env), &42);
+    assert_eq!(client.get_mev_config(), config);
+}
+
+// ── #1807 estimate_resources across 1–4 hops ─────────────────────────────────
+
+#[test]
+fn test_estimate_resources_grows_with_hop_count() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let pool = deploy_mock_pool(&env);
+
+    let mut prev_cpu = 0u64;
+    let mut prev_reads = 0u32;
+    for hops in 1..=4u32 {
+        let est = client.estimate_resources(&1_000, &make_route(&env, &pool, hops));
+        assert!(est.estimated_cpu > prev_cpu, "cpu must grow at {hops} hops");
+        assert!(est.storage_reads > prev_reads, "reads must grow at {hops} hops");
+        assert_eq!(est.storage_reads, hops + 2);
+        assert_eq!(est.storage_writes, 1);
+        assert_eq!(est.events, 1);
+        assert!(est.will_succeed);
+        prev_cpu = est.estimated_cpu;
+        prev_reads = est.storage_reads;
+    }
+}
+
+#[test]
+fn test_estimate_resources_rejects_empty_and_over_long_routes() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let pool = deploy_mock_pool(&env);
+
+    assert_eq!(
+        client.try_estimate_resources(&1_000, &make_route(&env, &pool, 0)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+    assert_eq!(
+        client.try_estimate_resources(&1_000, &make_route(&env, &pool, 5)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+    assert_eq!(
+        client.try_estimate_resources(&0, &make_route(&env, &pool, 1)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+}
+
+// ── #1808 cancel_proposal entrypoint permissions ─────────────────────────────
+
+#[test]
+fn test_cancel_proposal_by_proposer() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.cancel_proposal(&s1, &id);
+
+    // A cancelled proposal can no longer be approved into execution.
+    assert!(client.try_approve_proposal(&s2, &id).is_err());
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_by_other_signer() {
+    let env = setup_env();
+    let (s1, s2, s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.cancel_proposal(&s2, &id);
+
+    assert!(client.try_approve_proposal(&s3, &id).is_err());
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_rejects_non_signer() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    let outsider = Address::generate(&env);
+    assert_eq!(
+        client.try_cancel_proposal(&outsider, &id),
+        Err(Ok(ContractError::Unauthorized))
+    );
+
+    // The proposal is still live and executes normally.
+    client.approve_proposal(&s2, &id);
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_rejects_executed_proposal() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.approve_proposal(&s2, &id);
+    assert!(client.is_paused());
+
+    assert_eq!(
+        client.try_cancel_proposal(&s1, &id),
+        Err(Ok(ContractError::ProposalAlreadyExecuted))
+    );
 }

@@ -21,6 +21,7 @@ jobs:
   # Deploys the router and emits the committed-shape, non-secret artifact
   # (config/deployments/testnet.json). Opt-in per run; mainnet is never
   # deployed from here and config/pools-mainnet.json is never touched.
+  deploy-router:
     name: Deploy Router to Testnet
     if: ${{ inputs.deploy_router }}
     runs-on: ubuntu-latest
@@ -84,6 +85,7 @@ jobs:
           name: deployment-testnet
           path: config/deployments/testnet.json
 
+  smoke-test:
     name: Testnet Contract Smoke Tests
     needs: [deploy-router]
     if: ${{ always() && !cancelled() && needs.deploy-router.result != 'failure' }}

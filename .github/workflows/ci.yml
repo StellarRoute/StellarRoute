@@ -13,6 +13,7 @@ jobs:
   # Lean Rust bootstrap gates only — not full workspace/all-targets CI.
   # Does not duplicate dependency-audit, gas-benchmarks, verify-contracts,
   # routing-benchmarks, or Postgres/Redis API integration.
+  rust-fmt:
     name: Rust Format
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -25,6 +26,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  rust-lean-checks:
     name: Rust Lean Clippy + Lib Tests (excl. api/contracts)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -63,6 +65,7 @@ jobs:
 
   # Focused swap prepare/submit + OpenAPI/AssetPath wire contract tests.
   # These use lazy Postgres pools / in-memory stores — no external DB required.
+  rust-api-swap-contract-tests:
     name: Rust API Swap + OpenAPI Contract Tests (no external DB)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -92,6 +95,7 @@ jobs:
         # Included when green; not a substitute for --all-targets / ignored DB tests.
         run: cargo test -p stellarroute-api --lib
 
+  sdk-checks:
     name: JS SDK Checks
     runs-on: ubuntu-latest
     timeout-minutes: 30 # ~2x p95 of recent runs; prevents hung jobs
@@ -112,6 +116,7 @@ jobs:
       - name: Run tests
         run: cd sdk-js && npm test
 
+  frontend-lint:
     name: Frontend ESLint
     runs-on: ubuntu-latest
     timeout-minutes: 30 # ~2x p95 of recent runs; prevents hung jobs
@@ -128,6 +133,7 @@ jobs:
       - name: Lint frontend
         run: npm --prefix frontend run lint
 
+  frontend-build:
     name: Frontend Production Build
     needs: frontend-lint
     runs-on: ubuntu-latest
@@ -150,6 +156,7 @@ jobs:
         env:
           CI: "true"
 
+  frontend-tests:
     name: Frontend Unit Tests (${{ matrix.label }})
     needs: frontend-lint
     runs-on: ubuntu-latest
@@ -203,6 +210,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
           CI: "true"
 
+  frontend-storybook:
     name: Frontend Ladle Storybook
     runs-on: ubuntu-latest
     timeout-minutes: 30 # ~2x p95 of recent runs; prevents hung jobs

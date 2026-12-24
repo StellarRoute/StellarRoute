@@ -198,6 +198,92 @@ describe('getOrderbooksBatch', () => {
   });
 });
 
+describe('getQuotesBatch', () => {
+  const quoteRequests = [
+    { base: 'native', quote: 'USDC' },
+    { base: 'native', quote: 'GHOST' },
+  ];
+  const partialBatchResponse = {
+    results: [
+      { index: 0, status: 'ok', quote: sampleQuote },
+      {
+        index: 1,
+        status: 'error',
+        error: { code: 'not_found', message: 'No quote available' },
+      },
+    ],
+    items_succeeded: 1,
+    items_failed: 1,
+    total: 2,
+  };
+
+  it('POSTs quotes to the batch endpoint and returns the response', async () => {
+    const response = {
+      ...partialBatchResponse,
+      results: [partialBatchResponse.results[0]],
+      items_succeeded: 1,
+      items_failed: 0,
+      total: 1,
+    };
+    const responseEnvelope = enveloped(response);
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok(responseEnvelope));
+
+    const result = await new StellarRouteClient({ retries: 0 }).getQuotesBatch([
+      quoteRequests[0]!,
+    ]);
+
+    expect(spy.mock.calls[0]?.[0]).toBe('http://localhost:8080/api/v1/batch/quote');
+    const init = spy.mock.calls[0]?.[1] as RequestInit;
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ quotes: [quoteRequests[0]] });
+    expect(result).toEqual(responseEnvelope);
+  });
+
+  it('preserves per-item failures in an otherwise successful batch', async () => {
+    const responseEnvelope = enveloped(partialBatchResponse);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok(responseEnvelope));
+
+    await expect(
+      new StellarRouteClient({ retries: 0 }).getQuotesBatch(quoteRequests),
+    ).resolves.toEqual(responseEnvelope);
+  });
+
+  it('forwards empty input and reports the API validation error', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      apiError('validation_error', 'Batch request must contain at least 1 item', 400),
+    );
+    const error = await new StellarRouteClient({ retries: 0 })
+      .getQuotesBatch([])
+      .catch((value: unknown) => value);
+
+    expect(JSON.parse((spy.mock.calls[0]?.[1] as RequestInit).body as string)).toEqual({
+      quotes: [],
+    });
+    expect(isStellarRouteApiError(error)).toBe(true);
+    if (isStellarRouteApiError(error)) {
+      expect(error.status).toBe(400);
+      expect(error.code).toBe('validation_error');
+    }
+  });
+
+  it('surfaces request timeouts as API errors', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+    }));
+
+    const error = await new StellarRouteClient({ retries: 0, timeoutMs: 1 })
+      .getQuotesBatch(quoteRequests)
+      .catch((value: unknown) => value);
+
+    expect(isStellarRouteApiError(error)).toBe(true);
+    if (isStellarRouteApiError(error)) {
+      expect(error.code).toBe('network_error');
+    }
+  });
+});
+
 // ── getQuote ──────────────────────────────────────────────────────────────────
 
 describe('getQuote', () => {

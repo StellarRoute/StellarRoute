@@ -70,6 +70,8 @@ export interface WebSocketOptions {
   debug?: boolean;
   /** Custom clock for testing (default: DefaultClock) */
   clock?: Clock;
+  /** Random source for reconnect jitter (default: Math.random) */
+  random?: () => number;
   /** Custom WebSocket factory for testing (default: DefaultWebSocketFactory) */
   webSocketFactory?: IWebSocketFactory;
 }
@@ -154,6 +156,7 @@ export class StellarRouteWebSocket {
   private readonly baseUrl: string;
   private readonly options: Required<WebSocketOptions>;
   private readonly clock: Clock;
+  private readonly random: () => number;
   private readonly wsFactory: IWebSocketFactory;
   private state: WebSocketState = 'disconnected';
   private listeners: Set<EventListener> = new Set();
@@ -166,6 +169,7 @@ export class StellarRouteWebSocket {
   constructor(baseUrl = 'ws://localhost:8080', options?: WebSocketOptions) {
     this.baseUrl = baseUrl.replace(/\/$/, '').replace(/^http/, 'ws');
     this.clock = options?.clock ?? new DefaultClock();
+    this.random = options?.random ?? Math.random;
     this.wsFactory = options?.webSocketFactory ?? new DefaultWebSocketFactory();
     this.options = {
       maxReconnectAttempts: options?.maxReconnectAttempts ?? 5,
@@ -175,6 +179,7 @@ export class StellarRouteWebSocket {
       connectionTimeoutMs: options?.connectionTimeoutMs ?? 10000,
       debug: options?.debug ?? false,
       clock: this.clock,
+      random: this.random,
       webSocketFactory: this.wsFactory,
     };
   }
@@ -483,10 +488,11 @@ export class StellarRouteWebSocket {
 
   private scheduleReconnect(): void {
     this.reconnectAttempts++;
-    const backoff = Math.min(
+    const maxDelay = Math.min(
       this.options.initialBackoffMs * Math.pow(this.options.backoffMultiplier, this.reconnectAttempts - 1),
       this.options.maxBackoffMs
     );
+    const backoff = Math.floor(this.random() * maxDelay);
     
     this.log(`Scheduling reconnect attempt ${this.reconnectAttempts} in ${backoff}ms`);
     

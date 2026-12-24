@@ -30,6 +30,98 @@ pub struct WebhookRegistration {
     pub enabled: bool,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn service() -> QuoteExpirationWebhookService {
+        let db = PgPoolOptions::new()
+            .connect_lazy("postgres://test:test@127.0.0.1/stellarroute")
+            .expect("lazy pool configuration");
+        QuoteExpirationWebhookService::new(db)
+    }
+
+    fn payload() -> QuoteExpirationWebhookPayload {
+        QuoteExpirationWebhookPayload {
+            event_id: "event-1".into(),
+            consumer_id: "consumer-1".into(),
+            pair: "XLM/USDC".into(),
+            reason: "expired".into(),
+            expired_at: 1_700_000_000,
+            event: WEBHOOK_EVENT_NAME.into(),
+            timestamp: 1_700_000_001,
+            quote_id: "quote-1".into(),
+            base_asset: "XLM".into(),
+            quote_asset: "USDC".into(),
+            amount_in: "10".into(),
+        }
+    }
+
+    fn registration(url: String) -> WebhookRegistration {
+        WebhookRegistration {
+            consumer_id: "consumer-1".into(),
+            webhook_url: url,
+            signing_secret: "test-signing-secret".into(),
+            enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_delivery_has_expected_headers_and_valid_signature() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/quote-expired"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        service()
+            .deliver_with_retry(&registration(server.uri() + "/quote-expired"), &payload())
+            .await;
+
+        let requests = server.received_requests().await.expect("recorded request");
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.headers["content-type"], "application/json");
+        assert_eq!(request.headers["x-stellarroute-event"], WEBHOOK_EVENT_NAME);
+        assert_eq!(request.headers["x-stellarroute-consumer"], "consumer-1");
+        assert_eq!(request.headers["x-stellarroute-timestamp"], "1700000001");
+
+        let signature_header = request.headers["x-stellarroute-signature"]
+            .to_str()
+            .expect("signature header");
+        let signature = signature_header
+            .strip_prefix("sha256=")
+            .expect("signature prefix");
+        let signature = hex::decode(signature).expect("hex signature");
+        let mut verifier = HmacSha256::new_from_slice(b"test-signing-secret").unwrap();
+        verifier.update(&request.body);
+        verifier.verify_slice(&signature).expect("valid HMAC signature");
+    }
+
+    #[tokio::test]
+    async fn server_errors_are_retried_three_times() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/quote-expired"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(MAX_DELIVERY_RETRIES as u64)
+            .mount(&server)
+            .await;
+
+        service()
+            .deliver_with_retry(&registration(server.uri() + "/quote-expired"), &payload())
+            .await;
+
+        let requests = server.received_requests().await.expect("recorded requests");
+        assert_eq!(requests.len(), MAX_DELIVERY_RETRIES);
+    }
+}
+
 impl QuoteExpirationWebhookService {
     pub fn new(db: PgPool) -> Self {
         Self {

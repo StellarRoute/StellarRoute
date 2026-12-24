@@ -422,3 +422,129 @@ fn numeric_to_e7(val: &str) -> i128 {
         val.parse::<i128>().unwrap_or(0) * 10_000_000
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    const ENV_KEYS: [&str; 4] = [
+        "HEALTH_SCORE_INTERVAL_SECS",
+        "HEALTH_SCORE_JITTER_SECS",
+        "HEALTH_SCORE_MAX_RETRIES",
+        "HEALTH_SCORE_RETRY_DELAY_SECS",
+    ];
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        original: Vec<(&'static str, Option<OsString>)>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl EnvGuard {
+        fn new() -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let original = ENV_KEYS
+                .into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect();
+
+            for key in ENV_KEYS {
+                std::env::remove_var(key);
+            }
+
+            Self {
+                original,
+                _lock: lock,
+            }
+        }
+
+        fn set(key: &str, value: &str) {
+            std::env::set_var(key, value);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in &self.original {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn health_scheduler_config_uses_defaults_when_env_is_unset() {
+        let _env = EnvGuard::new();
+
+        assert_eq!(
+            HealthSchedulerConfig::from_env().interval,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            HealthSchedulerConfig::from_env().jitter,
+            Duration::from_secs(10)
+        );
+        assert_eq!(HealthSchedulerConfig::from_env().max_retries, 3);
+        assert_eq!(
+            HealthSchedulerConfig::from_env().retry_delay,
+            Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn health_scheduler_config_reads_valid_env_overrides() {
+        let _env = EnvGuard::new();
+        EnvGuard::set("HEALTH_SCORE_INTERVAL_SECS", "120");
+        EnvGuard::set("HEALTH_SCORE_JITTER_SECS", "25");
+        EnvGuard::set("HEALTH_SCORE_MAX_RETRIES", "7");
+        EnvGuard::set("HEALTH_SCORE_RETRY_DELAY_SECS", "11");
+
+        let config = HealthSchedulerConfig::from_env();
+
+        assert_eq!(config.interval, Duration::from_secs(120));
+        assert_eq!(config.jitter, Duration::from_secs(25));
+        assert_eq!(config.max_retries, 7);
+        assert_eq!(config.retry_delay, Duration::from_secs(11));
+    }
+
+    #[test]
+    fn health_scheduler_config_uses_defaults_for_garbage_env_values() {
+        let _env = EnvGuard::new();
+        EnvGuard::set("HEALTH_SCORE_INTERVAL_SECS", "garbage");
+        EnvGuard::set("HEALTH_SCORE_JITTER_SECS", "also-garbage");
+        EnvGuard::set("HEALTH_SCORE_MAX_RETRIES", "-1");
+        EnvGuard::set("HEALTH_SCORE_RETRY_DELAY_SECS", "NaN");
+
+        let config = HealthSchedulerConfig::from_env();
+
+        assert_eq!(config.interval, Duration::from_secs(60));
+        assert_eq!(config.jitter, Duration::from_secs(10));
+        assert_eq!(config.max_retries, 3);
+        assert_eq!(config.retry_delay, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn jitter_is_in_half_open_range_and_zero_bound_returns_zero() {
+        assert_eq!(HealthScheduler::jitter(&Duration::ZERO), Duration::ZERO);
+
+        for bound in [
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(17),
+            Duration::from_millis(1_000),
+        ] {
+            for _ in 0..1_000 {
+                let actual = HealthScheduler::jitter(&bound);
+                assert!(
+                    actual < bound,
+                    "jitter {actual:?} must be less than bound {bound:?}"
+                );
+            }
+        }
+    }
+}

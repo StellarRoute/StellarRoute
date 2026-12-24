@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 
 export interface QuoteCountdown {
   remainingSeconds: number;
@@ -21,19 +21,28 @@ export function useQuoteCountdown(
 ): QuoteCountdown {
   const [now, setNow] = useState(() => Date.now());
 
-  const updateNow = useCallback(() => {
-    setNow(Date.now());
-  }, []);
-
   useEffect(() => {
     if (!expiresAtMs) return;
 
-    // Use a high-frequency interval to minimize visual "jumpiness" 
+    const initialNow = Date.now();
+    setNow(initialNow);
+    if (initialNow >= expiresAtMs) {
+      return;
+    }
+
+    // Use a high-frequency interval to minimize visual "jumpiness"
     // while the actual value is derived from the absolute system clock
-    // to prevent drift accumulation.
-    const id = setInterval(updateNow, 100);
+    // to prevent drift accumulation. Stop once expired.
+    const id = setInterval(() => {
+      const currentNow = Date.now();
+      setNow(currentNow);
+      if (currentNow >= expiresAtMs) {
+        clearInterval(id);
+      }
+    }, 100);
+
     return () => clearInterval(id);
-  }, [expiresAtMs, updateNow]);
+  }, [expiresAtMs]);
 
   if (!expiresAtMs) {
     return { remainingSeconds: 0, isExpired: false, progress: 1 };

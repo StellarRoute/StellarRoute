@@ -411,6 +411,11 @@ impl StellarRoute {
         upgrade::get_version_for_query(&e)
     }
 
+    /// Return the contract version activated at `ledger`, if one was recorded.
+    pub fn get_version_at(e: Env, ledger: u64) -> Option<ContractVersion> {
+        upgrade::get_version_at(&e, ledger)
+    }
+
     // ── Token allowlist entrypoints ─────────────────────────────────────────────
 
     /// Add a single token to the allowlist (single-admin mode).

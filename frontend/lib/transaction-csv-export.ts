@@ -35,8 +35,10 @@ export function getColumnValueForTx(tx: TransactionRecord, key: string): string 
   switch (key) {
     case "id":
       return tx.id;
-    case "date":
-      return new Date(tx.timestamp).toISOString();
+    case "date": {
+      const d = new Date(tx.timestamp);
+      return isNaN(d.getTime()) ? String(tx.timestamp) : d.toISOString();
+    }
     case "fromAmount":
       return tx.fromAmount;
     case "fromAsset":

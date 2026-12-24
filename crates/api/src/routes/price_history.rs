@@ -73,62 +73,9 @@ pub async fn get_price_history(
     let quote_id = find_asset_id(&state, &quote_asset).await?;
     let trading_pair_id = find_trading_pair_id(&state, base_id, quote_id).await?;
 
-    let sdex_rows = sqlx::query(
-        r#"
-        select
-            (extract(epoch from date_trunc('hour', snapshot_time)) * 1000)::bigint as timestamp_ms,
-            avg(mid_price)::text as price
-        from orderbook_snapshots
-        where trading_pair_id = $1
-          and snapshot_time >= now() - interval '24 hours'
-          and mid_price is not null
-        group by date_trunc('hour', snapshot_time)
-        order by date_trunc('hour', snapshot_time) asc
-        limit 24
-        "#,
-    )
-    .bind(trading_pair_id)
-    .fetch_all(state.db.read_pool())
-    .await
-    .map_err(|e| ApiError::Database(Arc::new(e)))?;
-
-    let amm_rows = sqlx::query(
-        r#"
-        select
-            (extract(epoch from date_trunc('hour', updated_at)) * 1000)::bigint as timestamp_ms,
-            avg((reserve_buying / nullif(reserve_selling, 0)))::text as price
-        from amm_pool_reserves
-        where selling_asset_id = $1
-          and buying_asset_id = $2
-          and updated_at >= now() - interval '24 hours'
-        group by date_trunc('hour', updated_at)
-        order by date_trunc('hour', updated_at) asc
-        limit 24
-        "#,
-    )
-    .bind(base_id)
-    .bind(quote_id)
-    .fetch_all(state.db.read_pool())
-    .await
-    .map_err(|e| ApiError::Database(Arc::new(e)))?;
-
-    let sdex_points = sdex_rows
-        .into_iter()
-        .filter_map(|row| {
-            let timestamp = row.get::<i64, _>("timestamp_ms");
-            let price = row.get::<Option<String>, _>("price");
-            price.map(|price| PriceHistoryPoint { timestamp, price })
-        })
-        .collect::<Vec<_>>();
-
-    let amm_points = amm_rows
-        .into_iter()
-        .filter_map(|row| {
-            let timestamp = row.get::<i64, _>("timestamp_ms");
-            let price = row.get::<Option<String>, _>("price");
-            price.map(|price| PriceHistoryPoint { timestamp, price })
-        })
-        .collect::<Vec<_>>();
+    let now = chrono::Utc::now();
+    let sdex_points = query_sdex_points(state.db.read_pool(), trading_pair_id, now).await?;
+    let amm_points = query_amm_points(state.db.read_pool(), base_id, quote_id, now).await?;
 
     let has_sdex = !sdex_points.is_empty();
     let has_amm = !amm_points.is_empty();
@@ -139,7 +86,7 @@ pub async fn get_price_history(
         quote_asset: asset_path_to_info(&quote_asset),
         window: "24h".to_string(),
         source: price_history_source(has_sdex, has_amm),
-        generated_at: chrono::Utc::now().timestamp_millis(),
+        generated_at: now.timestamp_millis(),
         points,
     };
 
@@ -156,6 +103,78 @@ pub async fn get_price_history(
     }
 
     Ok(Json(response))
+}
+
+async fn query_sdex_points(
+    pool: &sqlx::PgPool,
+    trading_pair_id: uuid::Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<PriceHistoryPoint>> {
+    let rows = sqlx::query(
+        r#"
+        select
+            (extract(epoch from date_trunc('hour', snapshot_time)) * 1000)::bigint as timestamp_ms,
+            avg(mid_price)::text as price
+        from orderbook_snapshots
+        where trading_pair_id = $1
+          and snapshot_time >= date_trunc('hour', $2::timestamptz) - interval '23 hours'
+          and snapshot_time <= $2::timestamptz
+          and mid_price is not null
+        group by date_trunc('hour', snapshot_time)
+        order by date_trunc('hour', snapshot_time) asc
+        limit 24
+        "#,
+    )
+    .bind(trading_pair_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::Database(Arc::new(e)))?;
+
+    Ok(rows_to_price_history_points(rows))
+}
+
+async fn query_amm_points(
+    pool: &sqlx::PgPool,
+    base_id: uuid::Uuid,
+    quote_id: uuid::Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<PriceHistoryPoint>> {
+    let rows = sqlx::query(
+        r#"
+        select
+            (extract(epoch from date_trunc('hour', h.recorded_at)) * 1000)::bigint as timestamp_ms,
+            avg((h.reserve_buying / nullif(h.reserve_selling, 0)))::text as price
+        from amm_pool_reserve_history h
+        inner join amm_pool_reserves r
+          on r.pool_address = h.pool_address
+        where r.selling_asset_id = $1
+          and r.buying_asset_id = $2
+          and h.recorded_at >= date_trunc('hour', $3::timestamptz) - interval '23 hours'
+          and h.recorded_at <= $3::timestamptz
+        group by date_trunc('hour', h.recorded_at)
+        order by date_trunc('hour', h.recorded_at) asc
+        limit 24
+        "#,
+    )
+    .bind(base_id)
+    .bind(quote_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::Database(Arc::new(e)))?;
+
+    Ok(rows_to_price_history_points(rows))
+}
+
+fn rows_to_price_history_points(rows: Vec<sqlx::postgres::PgRow>) -> Vec<PriceHistoryPoint> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let timestamp = row.get::<i64, _>("timestamp_ms");
+            let price = row.get::<Option<String>, _>("price");
+            price.map(|price| PriceHistoryPoint { timestamp, price })
+        })
+        .collect()
 }
 
 async fn find_asset_id(state: &AppState, asset: &AssetPath) -> Result<uuid::Uuid> {
@@ -300,7 +319,13 @@ fn price_history_source(has_sdex: bool, has_amm: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_price_history_points, price_history_source, PriceHistoryPoint};
+    use super::{
+        merge_price_history_points, price_history_source, query_amm_points, query_sdex_points,
+        PriceHistoryPoint,
+    };
+    use chrono::{DateTime, Duration, Timelike, Utc};
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
 
     #[test]
     fn merges_sdex_and_amm_points_for_the_same_hour() {
@@ -330,5 +355,285 @@ mod tests {
     fn returns_blended_source_when_both_sources_contribute() {
         let source = price_history_source(true, true);
         assert!(source.contains("blended"));
+    }
+
+    async fn test_pg_pool() -> sqlx::PgPool {
+        let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgresql://stellarroute:stellarroute_dev@localhost:5432/stellarroute".to_string()
+        });
+        PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .expect("Failed to connect to Postgres")
+    }
+
+    async fn seed_test_pair(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
+        let base_id = Uuid::new_v4();
+        let quote_id = Uuid::new_v4();
+        let pair_id = Uuid::new_v4();
+        let base_code = format!("B{}", &base_id.simple().to_string()[..6]);
+        let quote_code = format!("Q{}", &quote_id.simple().to_string()[..6]);
+        let issuer = format!("G{}", "A".repeat(55));
+
+        sqlx::query(
+            "INSERT INTO assets (id, asset_type, asset_code, asset_issuer) VALUES ($1, 'credit_alphanum12', $2, $3), ($4, 'credit_alphanum12', $5, $3)",
+        )
+        .bind(base_id)
+        .bind(&base_code)
+        .bind(&issuer)
+        .bind(quote_id)
+        .bind(&quote_code)
+        .execute(pool)
+        .await
+        .expect("Failed to insert test assets");
+
+        sqlx::query(
+            "INSERT INTO trading_pairs (id, base_asset_id, counter_asset_id) VALUES ($1, $2, $3)",
+        )
+        .bind(pair_id)
+        .bind(base_id)
+        .bind(quote_id)
+        .execute(pool)
+        .await
+        .expect("Failed to insert trading pair");
+
+        (base_id, quote_id, pair_id)
+    }
+
+    async fn cleanup_test_pair(pool: &sqlx::PgPool, base_id: Uuid, quote_id: Uuid, pair_id: Uuid) {
+        sqlx::query("DELETE FROM orderbook_snapshots WHERE trading_pair_id = $1")
+            .bind(pair_id)
+            .execute(pool)
+            .await
+            .ok();
+        sqlx::query("DELETE FROM trading_pairs WHERE id = $1")
+            .bind(pair_id)
+            .execute(pool)
+            .await
+            .ok();
+        sqlx::query(
+            "DELETE FROM amm_pool_reserves WHERE selling_asset_id = $1 AND buying_asset_id = $2",
+        )
+        .bind(base_id)
+        .bind(quote_id)
+        .execute(pool)
+        .await
+        .ok();
+        sqlx::query("DELETE FROM assets WHERE id IN ($1, $2)")
+            .bind(base_id)
+            .bind(quote_id)
+            .execute(pool)
+            .await
+            .ok();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live Postgres with migrations (run with --ignored)"]
+    async fn keeps_newest_hour_and_bounds_to_24_buckets_across_25_touched_hours() {
+        let pool = test_pg_pool().await;
+        let (base_id, quote_id, pair_id) = seed_test_pair(&pool).await;
+        let pool_address = format!("CPOOL{}", Uuid::new_v4().simple());
+
+        // Non-hour-aligned reference instant: 14:30:00Z
+        let now: DateTime<Utc> = "2026-12-19T14:30:00Z".parse().unwrap();
+        let current_hour = now
+            .with_minute(0)
+            .unwrap()
+            .with_second(0)
+            .unwrap()
+            .with_nanosecond(0)
+            .unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO amm_pool_reserves (
+                pool_address, selling_asset_id, buying_asset_id,
+                reserve_selling, reserve_buying, fee_bps, last_updated_ledger, updated_at
+            )
+            VALUES ($1, $2, $3, 1000, 2000, 30, 100, $4)
+            "#,
+        )
+        .bind(&pool_address)
+        .bind(base_id)
+        .bind(quote_id)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("Failed to insert amm_pool_reserves");
+
+        // Seed 25 touched clock-hour buckets:
+        // - bucket 0 (24h ago, 14:45 yesterday, inside now - 24h)
+        // - buckets 1..=23 (15:00 yesterday .. 13:00 today)
+        // - bucket 24 (14:15 today, current partial hour)
+        for offset in 0..=24_i64 {
+            let ts = if offset == 0 {
+                current_hour - Duration::hours(24) + Duration::minutes(45)
+            } else if offset == 24 {
+                current_hour + Duration::minutes(15)
+            } else {
+                current_hour - Duration::hours(24 - offset) + Duration::minutes(10)
+            };
+
+            let price_val = format!("{}.0", 10 + offset);
+            sqlx::query(
+                r#"
+                INSERT INTO orderbook_snapshots (
+                    trading_pair_id, snapshot_time, ledger_sequence, bids, asks, bid_count, ask_count, mid_price
+                )
+                VALUES ($1, $2, $3, '[]'::jsonb, '[]'::jsonb, 0, 0, $4::numeric)
+                "#,
+            )
+            .bind(pair_id)
+            .bind(ts)
+            .bind(1000 + offset)
+            .bind(&price_val)
+            .execute(&pool)
+            .await
+            .expect("Failed to insert orderbook_snapshot");
+
+            sqlx::query(
+                r#"
+                INSERT INTO amm_pool_reserve_history (
+                    pool_address, reserve_selling, reserve_buying, recorded_at
+                )
+                VALUES ($1, 100, $2::numeric, $3)
+                "#,
+            )
+            .bind(&pool_address)
+            .bind(format!("{}", (10 + offset) * 100))
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .expect("Failed to insert amm_pool_reserve_history");
+        }
+
+        let sdex_points = query_sdex_points(&pool, pair_id, now)
+            .await
+            .expect("query_sdex_points should succeed");
+        let amm_points = query_amm_points(&pool, base_id, quote_id, now)
+            .await
+            .expect("query_amm_points should succeed");
+
+        let current_hour_ms = current_hour.timestamp_millis();
+        let dropped_oldest_ms = (current_hour - Duration::hours(24)).timestamp_millis();
+
+        for (label, points) in [("sdex", &sdex_points), ("amm", &amm_points)] {
+            assert_eq!(points.len(), 24, "{label} series must stay bounded to 24");
+            assert!(
+                points.windows(2).all(|w| w[0].timestamp < w[1].timestamp),
+                "{label} points must be strictly chronological"
+            );
+            assert_eq!(
+                points.last().unwrap().timestamp,
+                current_hour_ms,
+                "{label} must include the current partial hour"
+            );
+            assert!(
+                points.iter().all(|p| p.timestamp != dropped_oldest_ms),
+                "{label} must drop the oldest 25th bucket"
+            );
+        }
+
+        sqlx::query("DELETE FROM amm_pool_reserve_history WHERE pool_address = $1")
+            .bind(&pool_address)
+            .execute(&pool)
+            .await
+            .ok();
+        cleanup_test_pair(&pool, base_id, quote_id, pair_id).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live Postgres with migrations (run with --ignored)"]
+    async fn amm_chart_uses_reserve_snapshots_and_ages_out_stale_ones() {
+        let pool = test_pg_pool().await;
+        let (base_id, quote_id, pair_id) = seed_test_pair(&pool).await;
+        let pool_address = format!("CPOOL{}", Uuid::new_v4().simple());
+
+        let now: DateTime<Utc> = "2026-12-19T14:30:00Z".parse().unwrap();
+        let current_hour = now
+            .with_minute(0)
+            .unwrap()
+            .with_second(0)
+            .unwrap()
+            .with_nanosecond(0)
+            .unwrap();
+
+        let h_stale = current_hour - Duration::hours(25);
+        let h_minus_3 = current_hour - Duration::hours(3);
+        let h_minus_1 = current_hour - Duration::hours(1);
+
+        // Initial current row
+        sqlx::query(
+            r#"
+            INSERT INTO amm_pool_reserves (
+                pool_address, selling_asset_id, buying_asset_id,
+                reserve_selling, reserve_buying, fee_bps, last_updated_ledger, updated_at
+            )
+            VALUES ($1, $2, $3, 100, 200, 30, 100, $4)
+            "#,
+        )
+        .bind(&pool_address)
+        .bind(base_id)
+        .bind(quote_id)
+        .bind(h_minus_3)
+        .execute(&pool)
+        .await
+        .expect("Failed to insert initial amm_pool_reserves");
+
+        // Seed multiple snapshots including a stale one
+        sqlx::query(
+            r#"
+            INSERT INTO amm_pool_reserve_history (
+                pool_address, reserve_selling, reserve_buying, recorded_at
+            )
+            VALUES
+                ($1, 100, 900, $2),
+                ($1, 100, 200, $3),
+                ($1, 100, 300, $4)
+            "#,
+        )
+        .bind(&pool_address)
+        .bind(h_stale + Duration::minutes(5))
+        .bind(h_minus_3 + Duration::minutes(5))
+        .bind(h_minus_1 + Duration::minutes(5))
+        .execute(&pool)
+        .await
+        .expect("Failed to seed reserve snapshots");
+
+        // Update the current row in amm_pool_reserves (simulating live pool update)
+        sqlx::query(
+            r#"
+            UPDATE amm_pool_reserves
+            SET reserve_selling = 100,
+                reserve_buying = 500,
+                last_updated_ledger = 200,
+                updated_at = $2
+            WHERE pool_address = $1
+            "#,
+        )
+        .bind(&pool_address)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("Failed to update current amm_pool_reserves row");
+
+        let amm_points = query_amm_points(&pool, base_id, quote_id, now)
+            .await
+            .expect("query_amm_points should succeed");
+
+        let timestamps: Vec<i64> = amm_points.iter().map(|p| p.timestamp).collect();
+        assert_eq!(
+            timestamps,
+            vec![h_minus_3.timestamp_millis(), h_minus_1.timestamp_millis()],
+            "Earlier hours must remain visible after current row update and stale snapshots must age out"
+        );
+
+        sqlx::query("DELETE FROM amm_pool_reserve_history WHERE pool_address = $1")
+            .bind(&pool_address)
+            .execute(&pool)
+            .await
+            .ok();
+        cleanup_test_pair(&pool, base_id, quote_id, pair_id).await;
     }
 }

@@ -53,6 +53,12 @@ interface UseFetchOptions {
   refreshIntervalMs?: number;
   skip?: boolean;
   showToastOnError?: boolean;
+  /**
+   * When true, a failed refresh keeps the last successful snapshot visible
+   * instead of clearing `data`. The snapshot is still cleared when the
+   * request dependencies change (e.g. a different pair is selected).
+   */
+  keepPreviousDataOnError?: boolean;
 }
 
 function useFetch<T>(
@@ -62,6 +68,7 @@ function useFetch<T>(
     refreshIntervalMs,
     skip = false,
     showToastOnError = false,
+    keepPreviousDataOnError = false,
   }: UseFetchOptions = {}
 ): UseApiState<T> & { refresh: () => void } {
   const [state, setState] = useState<UseApiState<T>>({
@@ -79,6 +86,11 @@ function useFetch<T>(
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((n) => n + 1), []);
 
+  // Track the dependency signature so we can tell a refresh (same deps) from
+  // a parameter change (different deps, e.g. a newly selected pair).
+  const depsKey = JSON.stringify(deps);
+  const prevDepsKeyRef = useRef<string | undefined>(undefined);
+
   useEffect(() => {
     if (skip) {
       setState({ data: undefined, loading: false, error: null });
@@ -86,8 +98,16 @@ function useFetch<T>(
     }
 
     const controller = new AbortController();
+    const depsChanged = prevDepsKeyRef.current !== depsKey;
+    prevDepsKeyRef.current = depsKey;
 
-    setState((prev) => ({ ...prev, loading: true, error: null }));
+    setState((prev) => ({
+      // On a parameter change, drop the previous snapshot so a different
+      // pair never shows rows from the old one. On a refresh, keep it.
+      data: depsChanged ? undefined : prev.data,
+      loading: true,
+      error: null,
+    }));
 
     fetcherRef
       .current(controller.signal)
@@ -100,11 +120,11 @@ function useFetch<T>(
         if (!controller.signal.aborted) {
           const finalError =
             err instanceof Error ? err : new Error(String(err));
-          setState({
-            data: undefined,
+          setState((prev) => ({
+            data: keepPreviousDataOnError ? prev.data : undefined,
             loading: false,
             error: finalError,
-          });
+          }));
 
           if (showToastOnError) {
             toast.error(
@@ -121,7 +141,7 @@ function useFetch<T>(
 
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tick, skip, showToastOnError, ...deps]);
+  }, [tick, skip, showToastOnError, keepPreviousDataOnError, ...deps]);
 
   useEffect(() => {
     if (!refreshIntervalMs || skip) return;
@@ -165,11 +185,10 @@ export function useOrderbook(
   spreadBps?: number;
 } {
   const client = useStellarRouteClient();
-  const skip = !base || !quote;
   const result = useFetch(
     (signal) => client.getOrderbook(base, quote, { signal }),
     [client, base, quote],
-    { refreshIntervalMs, skip }
+    { refreshIntervalMs, keepPreviousDataOnError: true }
   );
 
   let midpoint: string | undefined = undefined;

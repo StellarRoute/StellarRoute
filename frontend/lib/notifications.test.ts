@@ -97,6 +97,24 @@ describe('buildExplorerUrl', () => {
       'https://stellar.expert/explorer/public/tx/abc123def456',
     );
   });
+
+  it('returns the testnet explorer URL when network is testnet', () => {
+    expect(buildExplorerUrl('abc123def456', 'testnet')).toBe(
+      'https://stellar.expert/explorer/testnet/tx/abc123def456',
+    );
+  });
+
+  it('returns the public explorer URL when network is public', () => {
+    expect(buildExplorerUrl('abc123def456', 'public')).toBe(
+      'https://stellar.expert/explorer/public/tx/abc123def456',
+    );
+  });
+
+  it('defaults to the public explorer URL when network metadata is missing', () => {
+    expect(buildExplorerUrl('abc123def456', undefined)).toBe(
+      'https://stellar.expert/explorer/public/tx/abc123def456',
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -183,6 +201,54 @@ describe('dispatchTransactionNotification', () => {
     expect(title).toBe('Swap Confirmed');
     expect(options.tag).toBe('tx-001');
     expect(options.icon).toBe('/icons/icon-192.png');
+    expect((options.data as { url: string }).url).toBe(
+      'https://stellar.expert/explorer/public/tx/abc123def456',
+    );
+  });
+
+  it('links a testnet confirmation to the testnet explorer path', () => {
+    const testnetParams: NotificationParams = {
+      ...confirmedParams,
+      network: 'testnet',
+    };
+    dispatchTransactionNotification(testnetParams, enabledPreference);
+
+    expect(NotificationMock).toHaveBeenCalledOnce();
+    const [, options] = NotificationMock.mock.calls[0] as [
+      string,
+      NotificationOptions,
+    ];
+    expect((options.data as { url: string }).url).toBe(
+      'https://stellar.expert/explorer/testnet/tx/abc123def456',
+    );
+  });
+
+  it('links a public confirmation to the public explorer path', () => {
+    const publicParams: NotificationParams = {
+      ...confirmedParams,
+      network: 'public',
+    };
+    dispatchTransactionNotification(publicParams, enabledPreference);
+
+    expect(NotificationMock).toHaveBeenCalledOnce();
+    const [, options] = NotificationMock.mock.calls[0] as [
+      string,
+      NotificationOptions,
+    ];
+    expect((options.data as { url: string }).url).toBe(
+      'https://stellar.expert/explorer/public/tx/abc123def456',
+    );
+  });
+
+  it('falls back to the public explorer path when network metadata is missing', () => {
+    const { network: _network, ...paramsWithoutNetwork } = confirmedParams;
+    dispatchTransactionNotification(paramsWithoutNetwork, enabledPreference);
+
+    expect(NotificationMock).toHaveBeenCalledOnce();
+    const [, options] = NotificationMock.mock.calls[0] as [
+      string,
+      NotificationOptions,
+    ];
     expect((options.data as { url: string }).url).toBe(
       'https://stellar.expert/explorer/public/tx/abc123def456',
     );

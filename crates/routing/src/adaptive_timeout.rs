@@ -26,7 +26,15 @@ pub struct TimeoutController {
 }
 
 impl TimeoutController {
-    pub fn new(config: TimeoutConfig) -> Self {
+    /// Creates a new controller, normalizing the configured timeout bounds.
+    ///
+    /// If `min_timeout_ms > max_timeout_ms`, the bounds are swapped so that
+    /// `min_timeout_ms <= max_timeout_ms` always holds. Equal bounds are
+    /// preserved, which pins every calculated deadline to that value.
+    pub fn new(mut config: TimeoutConfig) -> Self {
+        if config.min_timeout_ms > config.max_timeout_ms {
+            std::mem::swap(&mut config.min_timeout_ms, &mut config.max_timeout_ms);
+        }
         let base_ms = config.base_timeout_ms;
         Self {
             config,
@@ -144,5 +152,58 @@ mod tests {
         // EMA starts at base (1000); first sample 2000 → 0.5*1000 + 0.5*2000 = 1500
         controller.record_latency(Duration::from_millis(2000));
         assert_eq!(controller.current_ema_ms(), 1500);
+    }
+
+    #[test]
+    fn reversed_bounds_are_normalized() {
+        let controller = TimeoutController::new(TimeoutConfig {
+            base_timeout_ms: 500,
+            min_timeout_ms: 2000,
+            max_timeout_ms: 100,
+            ema_alpha: 1.0,
+        });
+        controller.record_latency(Duration::from_millis(10_000));
+        let timeout = controller.calculate_timeout(1.0);
+        assert!(timeout >= Duration::from_millis(100));
+        assert!(timeout <= Duration::from_millis(2000));
+        assert_eq!(timeout, Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn equal_bounds_pin_deadline() {
+        let controller = TimeoutController::new(TimeoutConfig {
+            base_timeout_ms: 500,
+            min_timeout_ms: 750,
+            max_timeout_ms: 750,
+            ema_alpha: 1.0,
+        });
+        controller.record_latency(Duration::from_millis(10_000));
+        assert_eq!(
+            controller.calculate_timeout(1.0),
+            Duration::from_millis(750)
+        );
+        controller.record_latency(Duration::from_millis(1));
+        assert_eq!(
+            controller.calculate_timeout(0.0),
+            Duration::from_millis(750)
+        );
+    }
+
+    #[test]
+    fn normal_latency_updates_stay_within_bounds() {
+        let controller = TimeoutController::new(TimeoutConfig {
+            base_timeout_ms: 500,
+            min_timeout_ms: 100,
+            max_timeout_ms: 2000,
+            ema_alpha: 0.5,
+        });
+        for latency_ms in [50, 300, 900, 1500] {
+            controller.record_latency(Duration::from_millis(latency_ms));
+            for health in [0.0, 0.5, 1.0] {
+                let timeout = controller.calculate_timeout(health);
+                assert!(timeout >= Duration::from_millis(100));
+                assert!(timeout <= Duration::from_millis(2000));
+            }
+        }
     }
 }

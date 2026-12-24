@@ -42,6 +42,8 @@ pub enum ContractError {
     ThresholdNotMet = 56,
     /// Signer list has reached the 10-signer maximum.
     SignerLimitReached = 57,
+    /// RemoveSigner targeted an address that is not a current signer.
+    NotASigner = 58,
     // ── Upgrade ──────────────────────────────────────────────────────────────
     /// Time-lock delay has not elapsed yet.
     UpgradeLocked = 60,

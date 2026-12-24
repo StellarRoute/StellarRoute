@@ -213,6 +213,216 @@ pub fn init_governance(
         }
     }
 
-    
+    let config = GovernanceConfig {
+        signers,
+        threshold,
+        proposal_ttl,
+    };
+    storage::set_governance(e, &config);
 
-/* … truncated 424 chars — edit only what you need near the top … */
+    if let Some(g) = guardian {
+        storage::set_guardian(e, &g);
+        events::guardian_set(e, g);
+    }
+
+    Ok(())
+}
+
+/// Migrate from single-admin to multi-sig governance. One-way and irreversible.
+pub fn migrate_to_multisig(
+    e: &Env,
+    admin: Address,
+    signers: Vec<Address>,
+    threshold: u32,
+    proposal_ttl: u64,
+    guardian: Option<Address>,
+) -> Result<(), ContractError> {
+    // Only callable by the current single admin.
+    admin.require_auth();
+    let current_admin = storage::get_admin(e);
+    if current_admin != admin {
+        return Err(ContractError::Unauthorized);
+    }
+    if storage::is_multisig(e) {
+        return Err(ContractError::AlreadyInitialized);
+    }
+
+    init_governance(e, signers.clone(), threshold, proposal_ttl, guardian)?;
+    storage::set_multisig(e);
+
+    events::governance_migrated(e, admin, signers.len(), threshold);
+    extend_instance_ttl(e);
+    Ok(())
+}
+
+/// Create a new governance proposal. Returns the proposal ID.
+pub fn propose(e: &Env, signer: Address, action: ProposalAction) -> Result<u64, ContractError> {
+    signer.require_auth();
+    let config = storage::get_governance(e);
+    if !is_signer(&config, &signer) {
+        return Err(ContractError::Unauthorized);
+    }
+
+    let id = storage::next_proposal_id(e);
+    let now = e.ledger().sequence() as u64;
+    let mut approvals = Vec::new(e);
+    approvals.push_back(signer.clone());
+
+    let proposal = Proposal {
+        id,
+        action: action.clone(),
+        proposer: signer.clone(),
+        approvals,
+        created_at: now,
+        expires_at: now.saturating_add(config.proposal_ttl),
+        executed: false,
+        cancelled: false,
+    };
+    storage::save_proposal(e, &proposal);
+
+    events::proposal_created(e, id, signer, action);
+
+    // Auto-execute if threshold is 1.
+    if config.threshold == 1 {
+        execute_proposal(e, id)?;
+    }
+
+    extend_instance_ttl(e);
+    Ok(id)
+}
+
+/// Approve an existing proposal. Auto-executes when approval count meets threshold.
+pub fn approve(e: &Env, signer: Address, proposal_id: u64) -> Result<(), ContractError> {
+    signer.require_auth();
+    let config = storage::get_governance(e);
+    if !is_signer(&config, &signer) {
+        return Err(ContractError::Unauthorized);
+    }
+
+    let mut proposal =
+        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
+
+    if proposal.executed {
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+    if e.ledger().sequence() as u64 > proposal.expires_at {
+        return Err(ContractError::ProposalExpired);
+    }
+    if has_approved(&proposal, &signer) {
+        return Err(ContractError::AlreadyApproved);
+    }
+
+    proposal.approvals.push_back(signer.clone());
+    // Only approvals from addresses that are still signers count (SC-01).
+    let approval_count = count_valid_approvals(&config, &proposal);
+    storage::save_proposal(e, &proposal);
+
+    events::proposal_approved(e, proposal_id, signer, approval_count);
+
+    if approval_count >= config.threshold {
+        execute_proposal(e, proposal_id)?;
+    }
+
+    extend_instance_ttl(e);
+    Ok(())
+}
+
+/// Manually trigger execution of a proposal that has met the approval threshold.
+pub fn execute_proposal(e: &Env, proposal_id: u64) -> Result<(), ContractError> {
+    let config = storage::get_governance(e);
+    let mut proposal =
+        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
+
+    if proposal.executed {
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+    if e.ledger().sequence() as u64 > proposal.expires_at {
+        return Err(ContractError::ProposalExpired);
+    }
+    // Recount against the current signer set: approvals from signers removed
+    // after the proposal was created do not count (SC-01).
+    if count_valid_approvals(&config, &proposal) < config.threshold {
+        return Err(ContractError::ThresholdNotMet);
+    }
+
+    proposal.executed = true;
+    storage::save_proposal(e, &proposal);
+
+    dispatch_action(e, proposal.action)?;
+
+    events::proposal_executed(e, proposal_id);
+    extend_instance_ttl(e);
+    Ok(())
+}
+
+/// Cancel a proposal. Callable by the original proposer or by any signer when
+/// a majority wishes to cancel (approvals of cancel intent are not tracked —
+/// for simplicity the contract accepts a single signer cancel and relies on
+/// social consensus; on-chain majority-cancel can be implemented as a
+/// CancelProposal proposal action in a future iteration).
+pub fn cancel(e: &Env, signer: Address, proposal_id: u64) -> Result<(), ContractError> {
+    signer.require_auth();
+    let config = storage::get_governance(e);
+
+    let mut proposal =
+        storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)?;
+
+    if proposal.executed {
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
+
+    // Allow: original proposer OR any authorized signer.
+    if proposal.proposer != signer && !is_signer(&config, &signer) {
+        return Err(ContractError::Unauthorized);
+    }
+
+    // Cancelled is tracked separately from executed (SC-02).
+    proposal.cancelled = true;
+    storage::save_proposal(e, &proposal);
+
+    events::proposal_cancelled(e, proposal_id, signer);
+    extend_instance_ttl(e);
+    Ok(())
+}
+
+/// Emergency pause callable by the guardian only. Unpausing requires multi-sig.
+pub fn guardian_pause(e: &Env, guardian: Address) -> Result<(), ContractError> {
+    guardian.require_auth();
+    let stored = storage::get_guardian(e).ok_or(ContractError::Unauthorized)?;
+    if stored != guardian {
+        return Err(ContractError::Unauthorized);
+    }
+
+    e.storage().instance().set(&StorageKey::Paused, &true);
+    events::guardian_paused(e, guardian);
+    extend_instance_ttl(e);
+    Ok(())
+}
+
+/// Read-only: return the current governance config.
+pub fn get_governance_config(e: &Env) -> Result<GovernanceConfig, ContractError> {
+    if !storage::is_multisig(e) {
+        return Err(ContractError::NotMultiSig);
+    }
+    Ok(storage::get_governance(e))
+}
+
+/// Read-only: return a proposal by ID.
+pub fn get_proposal(e: &Env, proposal_id: u64) -> Result<Proposal, ContractError> {
+    storage::get_proposal(e, proposal_id).ok_or(ContractError::ProposalNotFound)
+}

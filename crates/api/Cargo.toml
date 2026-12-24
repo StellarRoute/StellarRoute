@@ -59,6 +59,7 @@ rand.workspace = true
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
+aes-gcm = "0.10"
 base64 = "0.22"
 urlencoding = "2.1"
 flate2 = "1"

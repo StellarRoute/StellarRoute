@@ -125,9 +125,18 @@ mod tests {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
+    fn ensure_test_webhook_enc_key() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // 32-byte hex key for tests so webhook secret encryption is configured.
+            std::env::set_var("WEBHOOK_SECRET_ENC_KEY", "11".repeat(32));
+        });
+    }
+
     /// `AppState` backed by a lazy pool that never opens a connection.
     /// Safe for tests that hit a validation error before any DB call.
     fn lazy_state() -> Arc<AppState> {
+        ensure_test_webhook_enc_key();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/stellarroute_test")
             .expect("lazy pool");

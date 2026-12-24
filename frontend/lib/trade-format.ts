@@ -6,7 +6,8 @@ export function truncateTxHash(hash: string): string {
   return hash.slice(0, 8) + "…" + hash.slice(-4);
 }
 
-export function formatTradeTimestamp(date: Date): string {
+export function formatTradeTimestamp(date: Date | null): string {
+  if (!date || Number.isNaN(date.getTime())) return 'Unknown';
   const year = Math.abs(date.getUTCFullYear()) % 10000;
   const pad = (n: number) => n.toString().padStart(2, '0');
   return `${year.toString().padStart(4, '0')}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;

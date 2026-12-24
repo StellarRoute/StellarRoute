@@ -74,30 +74,68 @@ export interface FormatDepositReceiptParams {
 }
 
 /**
- * Shortens a blockchain transaction hash or public key for clean display.
+ * Canonical chain metadata keyed by numeric EVM chain id.
+ * Explorer hosts are only ever derived from this table so an unknown
+ * network can never inherit another chain's explorer.
  */
-export function shortenHash(
-  value: string,
-  head = 10,
-  tail = 8,
-): string {
-  if (!value) return '';
-  if (value.length <= head + tail + 1) return value;
-  return `${value.slice(0, head)}…${value.slice(-tail)}`;
+interface CanonicalChain {
+  label: string;
+  explorerBaseUrl: string;
 }
 
+const CANONICAL_CHAINS: Record<string, CanonicalChain> = {
+  '1': { label: 'Ethereum Mainnet', explorerBaseUrl: 'https://etherscan.io' },
+  '11155111': { label: 'Ethereum Sepolia', explorerBaseUrl: 'https://sepolia.etherscan.io' },
+  '8453': { label: 'Base Mainnet', explorerBaseUrl: 'https://basescan.org' },
+  '84532': { label: 'Base Sepolia', explorerBaseUrl: 'https://sepolia.basescan.org' },
+  '42161': { label: 'Arbitrum One', explorerBaseUrl: 'https://arbiscan.io' },
+  '421614': { label: 'Arbitrum Sepolia', explorerBaseUrl: 'https://sepolia.arbiscan.io' },
+  '10': { label: 'Optimism Mainnet', explorerBaseUrl: 'https://optimistic.etherscan.io' },
+  '11155420': { label: 'Optimism Sepolia', explorerBaseUrl: 'https://sepolia-optimism.etherscan.io' },
+  '137': { label: 'Polygon Mainnet', explorerBaseUrl: 'https://polygonscan.com' },
+  '80002': { label: 'Polygon Amoy', explorerBaseUrl: 'https://amoy.polygonscan.com' },
+};
+
+const STELLAR_TESTNET: CanonicalChain = {
+  label: 'Stellar Testnet',
+  explorerBaseUrl: 'https://stellar.expert/explorer/testnet',
+};
+
 /**
- * Shortens an account or contract address for clean display.
+ * Extracts a canonical numeric chain id from a raw chain identifier.
+ * Accepts plain ids ("84532"), CAIP-2 ids ("eip155:84532"), and
+ * named identifiers ("base-sepolia", "arbitrum-sepolia").
  */
-export function shortenAddress(value: string): string {
-  if (!value) return '';
-  if (value.startsWith('0x') && value.length >= 12) {
-    return `${value.slice(0, 8)}…${value.slice(-6)}`;
+function resolveCanonicalChainId(raw?: string): string | null {
+  if (!raw) return null;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+
+  // CAIP-2 form: eip155:<chainId>
+  const caipMatch = lower.match(/^eip155:(\d+)$/);
+  if (caipMatch) return caipMatch[1];
+
+  // Plain numeric chain id
+  if (/^\d+$/.test(lower)) return lower;
+
+  // Named identifiers mapped to canonical ids
+  if (lower.includes('arbitrum')) {
+    return lower.includes('mainnet') || lower === 'arbitrum' ? '42161' : '421614';
   }
-  if (value.length > 18) {
-    return `${value.slice(0, 6)}…${value.slice(-6)}`;
+  if (lower.includes('base')) {
+    return lower.includes('mainnet') || lower === 'base' ? '8453' : '84532';
   }
-  return value;
+  if (lower.includes('optimism')) {
+    return lower.includes('mainnet') || lower === 'optimism' ? '10' : '11155420';
+  }
+  if (lower.includes('polygon')) {
+    return lower.includes('mainnet') || lower === 'polygon' ? '137' : '80002';
+  }
+  if (lower.includes('sepolia') || lower === 'ethereum' || lower === 'eth') {
+    return lower.includes('mainnet') ? '1' : '11155111';
+  }
+
+  return null;
 }
 
 /**
@@ -105,18 +143,14 @@ export function shortenAddress(value: string): string {
  */
 export function resolveChainLabel(chainIdOrName?: string): string {
   if (!chainIdOrName) return 'Ethereum Sepolia';
-  const lower = chainIdOrName.toLowerCase();
-  if (lower.includes('11155111') || lower.includes('sepolia')) {
-    return 'Ethereum Sepolia';
+  const lower = chainIdOrName.trim().toLowerCase();
+  if (lower.includes('stellar')) return STELLAR_TESTNET.label;
+
+  const chainId = resolveCanonicalChainId(chainIdOrName);
+  if (chainId && CANONICAL_CHAINS[chainId]) {
+    return CANONICAL_CHAINS[chainId].label;
   }
-  if (lower.includes('arbitrum')) return 'Arbitrum Sepolia';
-  if (lower.includes('base')) return 'Base Sepolia';
-  if (lower.includes('optimism')) return 'Optimism Sepolia';
-  if (lower.includes('polygon')) return 'Polygon Amoy';
-  if (lower === 'ethereum' || lower === 'eth' || lower === 'eip155:1') {
-    return 'Ethereum Mainnet';
-  }
-  if (lower.includes('stellar')) return 'Stellar Testnet';
+
   return chainIdOrName;
 }
 
@@ -133,22 +167,22 @@ export function getExplorerUrl(
 
   if (leg === 'dest') {
     // Destination for card top-up is Stellar Testnet USDC
-    return `https://stellar.expert/explorer/testnet/tx/${encoded}`;
+    return `${STELLAR_TESTNET.explorerBaseUrl}/tx/${encoded}`;
   }
 
-  const network = (chainOrNetwork || '').toLowerCase();
-  if (network.includes('arbitrum')) {
-    return `https://sepolia.arbiscan.io/tx/${encoded}`;
-  }
-  if (network.includes('base')) {
-    return `https://sepolia.basescan.org/tx/${encoded}`;
-  }
-  if (network.includes('stellar')) {
-    return `https://stellar.expert/explorer/testnet/tx/${encoded}`;
+  const lower = (chainOrNetwork || '').trim().toLowerCase();
+  if (lower.includes('stellar')) {
+    return `${STELLAR_TESTNET.explorerBaseUrl}/tx/${encoded}`;
   }
 
-  // Default source EVM explorer is Ethereum Sepolia Etherscan
-  return `https://sepolia.etherscan.io/tx/${encoded}`;
+  const chainId = resolveCanonicalChainId(chainOrNetwork);
+  const chain = chainId ? CANONICAL_CHAINS[chainId] : undefined;
+  if (chain) {
+    return `${chain.explorerBaseUrl}/tx/${encoded}`;
+  }
+
+  // Unknown network: never assign another chain's explorer.
+  return '';
 }
 
 /**
@@ -284,52 +318,43 @@ export function formatDepositReceipt(
   let timestampMs: number;
   if (typeof rawTs === 'number') {
     timestampMs = rawTs < 10000000000 ? rawTs * 1000 : rawTs;
-  } else if (typeof rawTs === 'string') {
+  } else if (typeof rawTs === 'string' && rawTs.trim()) {
     const parsed = Date.parse(rawTs);
-    timestampMs = isNaN(parsed) ? Date.now() : parsed;
+    timestampMs = Number.isNaN(parsed) ? Date.now() : parsed;
   } else {
     timestampMs = Date.now();
   }
 
-  const dateObj = new Date(timestampMs);
-  const timestamp = dateObj.toISOString();
-  const timestampFormatted = dateObj.toUTCString();
-
-  const recipient =
-    state.recipient ??
-    state.session?.recovery?.recipient ??
-    undefined;
-
-  const status =
-    state.status ??
-    state.transferStatus?.status ??
-    'completed';
+  const timestamp = new Date(timestampMs).toISOString();
+  const timestampFormatted = new Date(timestampMs).toLocaleString();
 
   const sourceExplorerUrl = getExplorerUrl(burnTxHash, sourceChainRaw, 'source');
-  const destinationExplorerUrl = getExplorerUrl(mintTxHash, 'stellar', 'dest');
+  const destinationExplorerUrl = getExplorerUrl(mintTxHash, 'stellar-testnet', 'dest');
+
+  const status = state.status ?? state.transferStatus?.status ?? 'completed';
 
   const markdownSummary = generateReceiptMarkdown({
     amount,
     sourceChain,
-    timestamp: timestampFormatted,
+    timestamp,
     burnTxHash,
     mintTxHash,
     sourceExplorerUrl,
     destinationExplorerUrl,
     status,
-    recipient,
+    recipient: state.recipient,
   });
 
   const textSummary = generateReceiptText({
     amount,
     sourceChain,
-    timestamp: timestampFormatted,
+    timestamp,
     burnTxHash,
     mintTxHash,
     sourceExplorerUrl,
     destinationExplorerUrl,
     status,
-    recipient,
+    recipient: state.recipient,
   });
 
   return {
@@ -342,7 +367,7 @@ export function formatDepositReceipt(
     timestamp,
     timestampFormatted,
     timestampMs,
-    recipient,
+    recipient: state.recipient,
     status,
     sourceExplorerUrl,
     destinationExplorerUrl,
@@ -350,3 +375,31 @@ export function formatDepositReceipt(
     textSummary,
   };
 }
+
+/**
+ * Shortens a blockchain transaction hash or public key for clean display.
+ */
+export function shortenHash(
+  value: string,
+  head = 10,
+  tail = 8,
+): string {
+  if (!value) return '';
+  if (value.length <= head + tail + 1) return value;
+  return `${value.slice(0, head)}…${value.slice(-tail)}`;
+}
+
+/**
+ * Shortens an account or contract address for clean display.
+ */
+export function shortenAddress(value: string): string {
+  if (!value) return '';
+  if (value.startsWith('0x') && value.length >= 12) {
+    return `${value.slice(0, 8)}…${value.slice(-6)}`;
+  }
+  if (value.length > 18) {
+    return `${value.slice(0, 6)}…${value.slice(-6)}`;
+  }
+  return value;
+}
+

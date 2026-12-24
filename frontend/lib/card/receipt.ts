@@ -375,3 +375,31 @@ export function formatDepositReceipt(
     textSummary,
   };
 }
+
+/**
+ * Shortens a blockchain transaction hash or public key for clean display.
+ */
+export function shortenHash(
+  value: string,
+  head = 10,
+  tail = 8,
+): string {
+  if (!value) return '';
+  if (value.length <= head + tail + 1) return value;
+  return `${value.slice(0, head)}…${value.slice(-tail)}`;
+}
+
+/**
+ * Shortens an account or contract address for clean display.
+ */
+export function shortenAddress(value: string): string {
+  if (!value) return '';
+  if (value.startsWith('0x') && value.length >= 12) {
+    return `${value.slice(0, 8)}…${value.slice(-6)}`;
+  }
+  if (value.length > 18) {
+    return `${value.slice(0, 6)}…${value.slice(-6)}`;
+  }
+  return value;
+}
+

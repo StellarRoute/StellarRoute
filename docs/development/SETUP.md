@@ -410,3 +410,13 @@ curl http://localhost:8080/health   # should return {"status":"healthy",...}
 - [Docker Compose reference](https://docs.docker.com/compose/)
 - [SQLx documentation](https://docs.rs/sqlx)
 - [Stellar Horizon API](https://developers.stellar.org/api/horizon)
+
+## Local database ports are loopback-only
+
+`docker-compose.yml` publishes PostgreSQL on `127.0.0.1:5432` and Redis on
+`127.0.0.1:6379`. Binding to loopback prevents other devices on the same
+network from reaching the dev database (which uses a fixed dev password and an
+unauthenticated Redis). Inter-container traffic and
+`./scripts/wait-for-services.sh` still work through the internal Compose
+network, so no application configuration changes are required. Confirm the
+bindings with `ss -ltn` after `docker compose up -d`.

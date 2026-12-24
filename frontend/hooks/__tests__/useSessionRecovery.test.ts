@@ -289,7 +289,7 @@ describe('useSessionRecovery', () => {
         return stored ? JSON.parse(stored) : null;
       };
 
-      const { result } = renderHook(() => useSessionRecovery());
+      renderHook(() => useSessionRecovery());
 
       // Initial checkpoint should be created after first interval
       act(() => {
@@ -307,6 +307,75 @@ describe('useSessionRecovery', () => {
 
       const checkpoint2 = getCheckpoint();
       expect(checkpoint2.timestamp).toBeGreaterThan(checkpoint1.timestamp);
+    });
+  });
+
+  describe('storage-unavailable resilience', () => {
+    it('remains usable when sessionStorage.getItem throws on mount', () => {
+      localStorage.setItem(
+        'stellar-route-trade-form',
+        JSON.stringify({ amount: '100', fromToken: 'native', toToken: 'USDC:GQUOTE' }),
+      );
+      const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) => {
+        if (key === 'stellar_session_checkpoint') throw new Error('blocked');
+        return null;
+      });
+      const removeVisibility = vi.spyOn(document, 'removeEventListener');
+      const removePageShow = vi.spyOn(window, 'removeEventListener');
+
+      const { result, unmount } = renderHook(() => useSessionRecovery());
+
+      // Simulate hidden long enough then visible to trigger recovery.
+      act(() => {
+        vi.advanceTimersByTime(35000);
+      });
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(result.current.isStale).toBe(true);
+      expect(result.current.refreshType).toBe('sleep');
+      expect(result.current.hasRecoverableContext).toBe(true);
+
+      unmount();
+      expect(removeVisibility).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      expect(removePageShow).toHaveBeenCalledWith('pageshow', expect.any(Function));
+      getItemSpy.mockRestore();
+    });
+
+    it('keeps in-memory checkpoint active when sessionStorage.setItem throws', () => {
+      localStorage.setItem(
+        'stellar-route-trade-form',
+        JSON.stringify({ amount: '100', fromToken: 'native', toToken: 'USDC:GQUOTE' }),
+      );
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation((key) => {
+        if (key === 'stellar_session_checkpoint') throw new Error('quota');
+        return undefined;
+      });
+      const removeVisibility = vi.spyOn(document, 'removeEventListener');
+
+      const { result, unmount } = renderHook(() => useSessionRecovery());
+
+      // First visibility change establishes in-memory checkpoint while writes throw.
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      act(() => {
+        vi.advanceTimersByTime(35000);
+      });
+      act(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', writable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      expect(result.current.isStale).toBe(true);
+      expect(result.current.refreshType).toBe('sleep');
+
+      unmount();
+      expect(removeVisibility).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      setItemSpy.mockRestore();
     });
   });
 });

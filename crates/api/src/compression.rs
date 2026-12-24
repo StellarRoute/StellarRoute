@@ -114,7 +114,13 @@ fn parse_coding(item: &str) -> Option<(&str, f32)> {
     for param in parts {
         let param = param.trim();
         if let Some(value) = param.strip_prefix("q=") {
-            quality = value.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+            // Invalid q-values make this coding unacceptable. In particular,
+            // NaN must not reach the max/comparison logic below.
+            let parsed = value.parse::<f32>().ok()?;
+            if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                return None;
+            }
+            quality = parsed;
         }
     }
 
@@ -213,5 +219,14 @@ mod tests {
             ),
             ResponseEncoding::Gzip
         );
+    }
+
+    #[test]
+    fn invalid_q_values_exclude_only_the_invalid_coding() {
+        assert_eq!(coding_quality("gzip;q=NaN", "gzip"), 0.0);
+        assert_eq!(coding_quality("gzip;q=abc", "gzip"), 0.0);
+        assert_eq!(coding_quality("gzip;q=0.5", "gzip"), 0.5);
+        assert_eq!(coding_quality("br;q=1.5", "br"), 0.0);
+        assert_eq!(coding_quality("gzip;q=NaN, br", "br"), 1.0);
     }
 }

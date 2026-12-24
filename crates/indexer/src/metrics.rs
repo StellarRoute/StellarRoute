@@ -197,3 +197,78 @@ pub fn encode_metrics() -> Result<String, Box<dyn std::error::Error + Send + Syn
     encoder.encode(&metric_families, &mut buffer)?;
     Ok(String::from_utf8(buffer)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_metric(output: &str, expected: &str) {
+        assert!(
+            output.lines().any(|line| line == expected),
+            "expected metric sample `{expected}` in output:\n{output}"
+        );
+    }
+
+    #[test]
+    fn record_helpers_expose_expected_series_and_labels() {
+        record_throttle_event(37, 4, "metrics_test_throttle");
+        record_throttle_success("metrics_test_throttle_success");
+        update_lag("metrics_test_lag", 12);
+        record_offers_indexed("metrics_test_offers", 5);
+        record_sdex_page_cap_hit();
+        record_sse_disconnect("metrics_test_sse_disconnect");
+        record_sse_event("metrics_test_sse_event");
+        record_amm_refresh_failure(
+            "metrics_test_amm_failure",
+            AMM_REFRESH_FAILURE_STREAK_THRESHOLD,
+        );
+        record_amm_refresh_success("metrics_test_amm_success");
+
+        let output = encode_metrics().expect("encode Prometheus metrics");
+        assert_metric(
+            &output,
+            "stellarroute_indexer_horizon_throttle_events_total 1",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_horizon_throttle_wait_ms_total 37",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_horizon_consecutive_429s{source=\"metrics_test_throttle\"} 4",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_horizon_consecutive_429s{source=\"metrics_test_throttle_success\"} 0",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_lag_ledgers{source=\"metrics_test_lag\"} 12",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_offers_indexed_total{source=\"metrics_test_offers\"} 5",
+        );
+        assert_metric(&output, "stellarroute_indexer_sdex_page_cap_hit_total 1");
+        assert_metric(
+            &output,
+            "stellarroute_indexer_sse_disconnects_total{source=\"metrics_test_sse_disconnect\"} 1",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_sse_events_received_total{source=\"metrics_test_sse_event\"} 1",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_amm_refresh_failure_streaks_total{source=\"metrics_test_amm_failure\"} 1",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_amm_consecutive_refresh_failures{source=\"metrics_test_amm_failure\"} 3",
+        );
+        assert_metric(
+            &output,
+            "stellarroute_indexer_amm_consecutive_refresh_failures{source=\"metrics_test_amm_success\"} 0",
+        );
+    }
+}

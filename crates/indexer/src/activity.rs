@@ -209,12 +209,7 @@ fn json_i128(value: &Value, key: &str) -> Result<i128> {
 fn json_i128_any(value: &Value, keys: &[&str]) -> Result<i128> {
     for key in keys {
         if let Some(raw) = value.get(*key) {
-            if let Some(parsed) = raw
-                .as_i64()
-                .map(i128::from)
-                .or_else(|| raw.as_u64().map(|v| v as i128))
-                .or_else(|| raw.as_str().and_then(|s| s.parse::<i128>().ok()))
-            {
+            if let Some(parsed) = parse_json_i128(raw) {
                 return Ok(parsed);
             }
         }
@@ -224,6 +219,24 @@ fn json_i128_any(value: &Value, keys: &[&str]) -> Result<i128> {
         "swap event missing numeric field {}",
         keys.join("/")
     )))
+}
+
+fn parse_json_i128(raw: &Value) -> Option<i128> {
+    match raw {
+        Value::Number(number) => {
+            if let Some(v) = number.as_i64() {
+                return Some(i128::from(v));
+            }
+            if let Some(v) = number.as_u64() {
+                return Some(i128::from(v));
+            }
+            // Larger values arrive as f64 without serde_json's arbitrary_precision
+            // feature; reject them rather than lose precision.
+            None
+        }
+        Value::String(s) => s.parse::<i128>().ok(),
+        _ => None,
+    }
 }
 
 fn normalize_topic(raw: &str) -> String {
@@ -326,5 +339,38 @@ mod tests {
         e.tx_hash = Some("   ".to_string());
         let parsed = parse_swap_event(&e).expect("parse").expect("swap");
         assert_eq!(parsed.tx_hash, None);
+    }
+
+    #[test]
+    fn parses_large_numeric_and_string_amounts_identically() {
+        let large: i128 = i128::from(i64::MAX) + 1;
+        let numeric = format!(
+            r#"{{"amount_in":{large},"amount_out":{large},"fee_amount":{large}}}"#
+        );
+        let string = format!(
+            r#"{{"amount_in":"{large}","amount_out":"{large}","fee_amount":"{large}"}}"#
+        );
+
+        let from_numeric = parse_swap_event(&event(&numeric)).unwrap().unwrap();
+        let from_string = parse_swap_event(&event(&string)).unwrap().unwrap();
+
+        assert_eq!(from_numeric.amount_in, large);
+        assert_eq!(from_numeric.amount_out, large);
+        assert_eq!(from_numeric.fee_amount, large);
+        assert_eq!(from_numeric.amount_in, from_string.amount_in);
+        assert_eq!(from_numeric.amount_out, from_string.amount_out);
+        assert_eq!(from_numeric.fee_amount, from_string.fee_amount);
+    }
+
+    #[test]
+    fn rejects_overflow_and_fractional_amounts() {
+        let overflow = format!(
+            r#"{{"amount_in":{},"amount_out":1,"fee_amount":1}}"#,
+            i128::MAX as u128 + 1
+        );
+        assert!(parse_swap_event(&event(&overflow)).is_err());
+
+        let fractional = r#"{"amount_in":1.5,"amount_out":1,"fee_amount":1}"#;
+        assert!(parse_swap_event(&event(fractional)).is_err());
     }
 }

@@ -91,4 +91,22 @@ describe('useTradeActivity hook', () => {
     expect(result.current.data.length).toBe(1);
     expect(result.current.data[0].id).toBe('2');
   });
+
+  it('keeps unknown confirmation times unknown and excludes them from date filters', () => {
+    const mixed: TradeRecord[] = [
+      { id: 'known', txHash: 'h1', timestamp: new Date('2026-01-15T10:00:00Z'), action: 'SWAP', amount: '10', asset: 'XLM' },
+      { id: 'unknown', txHash: 'h2', timestamp: null, action: 'SWAP', amount: '20', asset: 'XLM' },
+    ];
+
+    const { result: noFilter } = renderHook(() => useTradeActivity({ initialData: mixed }));
+    expect(noFilter.current.data.find((r) => r.id === 'unknown')?.timestamp).toBeNull();
+
+    const { result: filtered } = renderHook(() =>
+      useTradeActivity({
+        initialData: mixed,
+        filters: { dateFrom: '2026-01-10', dateTo: '2026-01-20' },
+      })
+    );
+    expect(filtered.current.data.map((r) => r.id)).toEqual(['known']);
+  });
 });

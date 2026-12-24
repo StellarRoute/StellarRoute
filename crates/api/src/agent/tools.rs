@@ -52,3 +52,10 @@ pub fn list_agent_tools() -> Vec<AgentTool> {
         },
     ]
 }
+
+pub fn supported_agent_tool_names() -> Vec<String> {
+    list_agent_tools()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
+}

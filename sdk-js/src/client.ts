@@ -558,7 +558,7 @@ export class StellarRouteClient {
     return this.request<BatchQuoteResponse>(path, {
       signal,
       method: 'POST',
-      body: requests,
+      body: { quotes: requests },
       idempotent: true,
     });
   }

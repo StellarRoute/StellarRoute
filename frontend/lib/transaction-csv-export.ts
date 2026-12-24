@@ -35,8 +35,10 @@ export function getColumnValueForTx(tx: TransactionRecord, key: string): string 
   switch (key) {
     case "id":
       return tx.id;
-    case "date":
-      return new Date(tx.timestamp).toISOString();
+    case "date": {
+      const d = new Date(tx.timestamp);
+      return isNaN(d.getTime()) ? String(tx.timestamp) : d.toISOString();
+    }
     case "fromAmount":
       return tx.fromAmount;
     case "fromAsset":
@@ -77,6 +79,10 @@ export async function generateTransactionsCSV(
   chunkSize = 100,
   onProgress?: (progress: number) => void
 ): Promise<string> {
+  if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
+    throw new RangeError("chunkSize must be a positive integer");
+  }
+
   const columnMap = new Map(ALL_EXPORT_COLUMNS.map((col) => [col.key, col]));
   const activeColumns = selectedKeys
     .map((key) => columnMap.get(key))

@@ -54,7 +54,7 @@ resource "aws_elasticache_replication_group" "main" {
   # Transit encryption + AUTH require a TLS-capable redis client (rediss://).
   # Current workspace redis crate has no TLS features — keep in-VPC + SG only.
   # Re-enable transit_encryption when tls-native-tls / tls-rustls is added.
-  transit_encryption_enabled = false
+  transit_encryption_enabled = true
   automatic_failover_enabled = false
   apply_immediately          = var.environment != "production"
 

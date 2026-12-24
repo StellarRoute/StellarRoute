@@ -47,23 +47,35 @@ Options:
   --timeout SECS   HTTP request timeout in seconds (default: $TIMEOUT_SECS)
   --help           Show this help message
 EOF
-    exit 0
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --base-url)    BASE_URL="$2";  shift 2 ;;
+        --base-url)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "ERROR: --base-url requires a value" >&2
+                usage >&2
+                exit 2
+            fi
+            BASE_URL="$2"; shift 2 ;;
         --verbose)     VERBOSE=true;   shift   ;;
         --quiet)       QUIET=true;     shift   ;;
-        --timeout)     TIMEOUT_SECS="$2"; shift 2 ;;
-        --help)        usage                   ;;
-        *) echo "Unknown option: $1"; usage    ;;
+        --timeout)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "ERROR: --timeout requires a value" >&2
+                usage >&2
+                exit 2
+            fi
+            TIMEOUT_SECS="$2"; shift 2 ;;
+        --help)        usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 
 if [[ -z "$BASE_URL" ]]; then
-    echo "ERROR: --base-url is required"
-    usage
+    echo "ERROR: --base-url is required" >&2
+    usage >&2
+    exit 2
 fi
 
 # Strip trailing slash

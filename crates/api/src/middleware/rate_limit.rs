@@ -29,7 +29,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use redis::{aio::ConnectionManager, AsyncCommands};
+use redis::aio::ConnectionManager;
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -253,24 +253,31 @@ async fn redis_check(
 ) -> Option<RateLimitInfo> {
     let window_secs = config.window.as_secs();
 
-    // Atomically increment and set expiry
-    let count: u32 = match conn.incr::<_, _, u32>(key, 1u32).await {
-        Ok(c) => c,
+    // Keep the increment and expiry repair in one atomic Redis operation.
+    let (count, ttl_secs): (u32, i64) = match redis::Script::new(
+        r#"
+        local count = redis.call('INCR', KEYS[1])
+        local ttl = redis.call('TTL', KEYS[1])
+        if ttl < 0 then
+            redis.call('EXPIRE', KEYS[1], ARGV[1])
+            ttl = tonumber(ARGV[1])
+        end
+        return {count, ttl}
+        "#,
+    )
+    .key(key)
+    .arg(window_secs)
+    .invoke_async(conn)
+    .await
+    {
+        Ok(result) => result,
         Err(e) => {
-            warn!("Redis INCR failed ({}), falling back to allow", e);
+            warn!("Redis rate-limit script failed ({}), falling back to allow", e);
             return None;
         }
     };
 
-    // Set TTL only on first request in window
-    if count == 1 {
-        let _: Result<(), _> = conn.expire(key, window_secs as i64).await;
-    }
-
-    // Fetch remaining TTL so we can calculate the reset timestamp
-    let ttl_secs: u64 = conn.ttl::<_, u64>(key).await.unwrap_or(window_secs);
-
-    let reset = unix_now() + ttl_secs;
+    let reset = unix_now() + ttl_secs.max(0) as u64;
     let denied = count > config.max_requests;
 
     Some(RateLimitInfo {

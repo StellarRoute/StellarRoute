@@ -147,3 +147,9 @@ variable "cpu_architecture" {
     error_message = "cpu_architecture must be X86_64 or ARM64."
   }
 }
+
+variable "kms_key_id" {
+  description = "Optional KMS key used to encrypt the RDS instance storage."
+  type        = string
+  default     = null
+}

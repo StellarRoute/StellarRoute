@@ -1,5 +1,5 @@
 // frontend/lib/trade-format.test.ts
-import { describe, it } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
 import { truncateTxHash, formatTradeTimestamp, formatTradeAmount } from './trade-format';
 
@@ -36,5 +36,24 @@ describe('trade-format utilities', () => {
         return hasValidDecimals && noTrailingZeros;
       })
     );
+  });
+
+  it('should preserve large amounts with seven fractional digits exactly', () => {
+    expect(formatTradeAmount('12345678901234567890.1234567')).toBe('12345678901234567890.1234567');
+  });
+
+  it('should preserve the smallest unit', () => {
+    expect(formatTradeAmount('0.0000001')).toBe('0.0000001');
+  });
+
+  it('should remove trailing zeros without inventing precision', () => {
+    expect(formatTradeAmount('12.3400000')).toBe('12.34');
+    expect(formatTradeAmount('12.0000000')).toBe('12');
+  });
+
+  it('should reject malformed input instead of parsing a numeric prefix', () => {
+    expect(formatTradeAmount('12.34abc')).toBe('0');
+    expect(formatTradeAmount('1e5')).toBe('0');
+    expect(formatTradeAmount('')).toBe('0');
   });
 });

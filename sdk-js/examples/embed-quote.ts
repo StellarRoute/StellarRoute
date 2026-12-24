@@ -1,7 +1,7 @@
 /**
  * Embed a StellarRoute price quote in ~20 lines.
  *
- * Staging API: https://52.206.173.91.sslip.io
+ * Staging API: ${API_BASE_URL}
  * Swap to a different base URL for production: https://api.stellarroute.io
  *
  * Run:
@@ -10,7 +10,13 @@
 
 import { StellarRouteClient } from '../src/index.js';
 
-const STAGING_URL = 'https://52.206.173.91.sslip.io';
+// The staging base URL is supplied by the integrator; never ship a raw IP.
+const API_BASE_URL = process.env.STELLARROUTE_API_URL;
+if (!API_BASE_URL) {
+  throw new Error('Set STELLARROUTE_API_URL to your StellarRoute API base URL');
+}
+
+const STAGING_URL = '${API_BASE_URL}';
 const USDC_ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
 
 const client = new StellarRouteClient(STAGING_URL);

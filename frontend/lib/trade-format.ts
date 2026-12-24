@@ -1,6 +1,7 @@
 // frontend/lib/trade-format.ts
 
 export function truncateTxHash(hash: string): string {
+  if (!hash) return '';
   if (hash.length <= 12) return hash;
   return hash.slice(0, 8) + "…" + hash.slice(-4);
 }

@@ -1,3 +1,4 @@
+import { parseSellAmount } from '@/lib/amount-input';
 import type {
   OfframpMode,
   OfframpQuotePreview,
@@ -15,14 +16,6 @@ export const INDICATIVE_USDC_NGN = 1_580;
 export const OFFRAMP_FEE_BPS = 50;
 
 const XLM_TO_USDC_INDICATIVE = 0.12;
-
-function parsePositiveAmount(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return value;
-}
 
 function formatMoney(value: number, decimals: number): string {
   return value.toLocaleString('en-US', {
@@ -48,8 +41,9 @@ export function buildOfframpQuotePreview(input: {
   amount: string;
   mode: OfframpMode;
 }): OfframpQuotePreview | null {
-  const amount = parsePositiveAmount(input.amount);
-  if (amount == null) return null;
+  const parsed = parseSellAmount(input.amount, input.asset.decimals);
+  if (parsed.status !== 'ok') return null;
+  const amount = parsed.numeric;
 
   const usdc = estimateUsdcFromSource(input.asset, amount);
   const fee = (usdc * OFFRAMP_FEE_BPS) / 10_000;

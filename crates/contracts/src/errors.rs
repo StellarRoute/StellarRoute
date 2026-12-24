@@ -13,14 +13,12 @@ pub enum ContractError {
     EmptyRoute = 12,
     TooManyHops = 13,
     InsufficientInput = 20,
-    InsufficientOutput = 21,
     SlippageExceeded = 22,
     DeadlineExceeded = 23,
     ExecutionTooEarly = 24,
     PriceImpactTooHigh = 25,
     SpreadTooHigh = 26,
     PoolNotSupported = 30,
-    PoolCallFailed = 31,
     ReserveManipulationDetected = 32,
     AmmQuoteCallFailed = 33,
     AmmSwapCallFailed = 34,
@@ -42,6 +40,12 @@ pub enum ContractError {
     ThresholdNotMet = 56,
     /// Signer list has reached the 10-signer maximum.
     SignerLimitReached = 57,
+    /// Governance threshold is invalid (zero or greater than signer count).
+    InvalidThreshold = 58,
+    /// Duplicate signer in the governance signer set.
+    DuplicateSigner = 59,
+    /// Proposal TTL must be greater than zero.
+    InvalidProposalTtl = 64,
     // ── Upgrade ──────────────────────────────────────────────────────────────
     /// Time-lock delay has not elapsed yet.
     UpgradeLocked = 60,

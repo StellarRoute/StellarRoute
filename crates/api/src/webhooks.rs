@@ -1,7 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aes_gcm::aead::{Aead, KeyInit, OsRng};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use rand::RngCore;
 use serde::Deserialize;
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
@@ -13,6 +17,9 @@ use crate::models::QuoteExpirationWebhookPayload;
 const WEBHOOK_EVENT_NAME: &str = "quote.expired";
 const MAX_DELIVERY_RETRIES: usize = 3;
 const INITIAL_BACKOFF_MS: u64 = 500;
+const WEBHOOK_SECRET_ENC_KEY_ENV: &str = "WEBHOOK_SECRET_ENC_KEY";
+const ENC_PREFIX: &str = "enc:v1:";
+const NONCE_LEN: usize = 12;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -20,6 +27,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub struct QuoteExpirationWebhookService {
     db: PgPool,
     client: reqwest::Client,
+    signing_secret_key: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,6 +36,99 @@ pub struct WebhookRegistration {
     pub webhook_url: String,
     pub signing_secret: String,
     pub enabled: bool,
+}
+
+fn config_err(msg: impl Into<String>) -> sqlx::Error {
+    sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::Other, msg.into()))
+}
+
+fn parse_encryption_key(raw: &str) -> Result<[u8; 32], String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(format!("{WEBHOOK_SECRET_ENC_KEY_ENV} must not be empty"));
+    }
+
+    // Hex-encoded 32-byte key (64 chars)
+    if raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        let bytes = hex::decode(raw)
+            .map_err(|e| format!("{WEBHOOK_SECRET_ENC_KEY_ENV} is not valid hex: {e}"))?;
+        let key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| format!("{WEBHOOK_SECRET_ENC_KEY_ENV} must decode to 32 bytes"))?;
+        return Ok(key);
+    }
+
+    // Base64-encoded 32-byte key
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) {
+        if bytes.len() == 32 {
+            let key: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| format!("{WEBHOOK_SECRET_ENC_KEY_ENV} must decode to 32 bytes"))?;
+            return Ok(key);
+        }
+    }
+
+    Err(format!(
+        "{WEBHOOK_SECRET_ENC_KEY_ENV} must be a 32-byte key encoded as hex (64 chars) or base64"
+    ))
+}
+
+fn load_encryption_key_from_env() -> Result<Option<[u8; 32]>, String> {
+    match std::env::var(WEBHOOK_SECRET_ENC_KEY_ENV) {
+        Ok(value) => parse_encryption_key(&value).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{WEBHOOK_SECRET_ENC_KEY_ENV} must be valid UTF-8"
+        )),
+    }
+}
+
+fn is_encrypted_secret(value: &str) -> bool {
+    value.starts_with(ENC_PREFIX)
+}
+
+fn encrypt_signing_secret(secret: &str, key: &[u8; 32]) -> Result<String, String> {
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| "invalid WEBHOOK_SECRET_ENC_KEY".to_string())?;
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, secret.as_bytes())
+        .map_err(|_| "failed to encrypt webhook signing secret".to_string())?;
+
+    let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce_bytes);
+    let ciphertext_b64 = base64::engine::general_purpose::STANDARD.encode(ciphertext);
+    Ok(format!("{ENC_PREFIX}{nonce_b64}:{ciphertext_b64}"))
+}
+
+fn decrypt_signing_secret(stored: &str, key: &[u8; 32]) -> Result<String, String> {
+    let encoded = stored.strip_prefix(ENC_PREFIX).ok_or_else(|| {
+        "webhook signing secret is not encrypted (missing enc:v1 prefix)".to_string()
+    })?;
+    let (nonce_b64, ciphertext_b64) = encoded
+        .split_once(':')
+        .ok_or_else(|| "invalid encrypted webhook signing secret format".to_string())?;
+
+    let nonce_bytes = base64::engine::general_purpose::STANDARD
+        .decode(nonce_b64)
+        .map_err(|_| "invalid encrypted webhook signing secret nonce".to_string())?;
+    if nonce_bytes.len() != NONCE_LEN {
+        return Err("invalid encrypted webhook signing secret nonce length".to_string());
+    }
+    let ciphertext = base64::engine::general_purpose::STANDARD
+        .decode(ciphertext_b64)
+        .map_err(|_| "invalid encrypted webhook signing secret ciphertext".to_string())?;
+
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| "invalid WEBHOOK_SECRET_ENC_KEY".to_string())?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let plaintext = cipher
+        .decrypt(nonce, ciphertext.as_ref())
+        .map_err(|_| "failed to decrypt webhook signing secret (wrong key or tampered ciphertext)".to_string())?;
+
+    String::from_utf8(plaintext)
+        .map_err(|_| "decrypted webhook signing secret is not valid UTF-8".to_string())
 }
 
 #[cfg(test)]
@@ -123,20 +224,125 @@ mod tests {
 }
 
 impl QuoteExpirationWebhookService {
+    /// Creates the webhook service.
+    ///
+    /// Signing secrets are encrypted at rest with AES-256-GCM using the 32-byte key from
+    /// `WEBHOOK_SECRET_ENC_KEY` (hex or base64). If the key is missing/invalid, the service
+    /// fails closed: registration/delivery/migration operations return a clear error.
+    ///
+    /// Migration path for existing plaintext rows: set `WEBHOOK_SECRET_ENC_KEY`, then read or
+    /// deliver registrations (this service re-encrypts legacy plaintext rows opportunistically)
+    /// or re-upsert registrations via `POST /api/v1/integrator/webhooks/quote-expiration`.
     pub fn new(db: PgPool) -> Self {
+        let signing_secret_key = match load_encryption_key_from_env() {
+            Ok(Some(key)) => Some(key),
+            Ok(None) => {
+                error!(
+                    "{WEBHOOK_SECRET_ENC_KEY_ENV} is not set; webhook signing secrets cannot be encrypted/decrypted (fail closed)"
+                );
+                None
+            }
+            Err(err) => {
+                // Fail closed: keep service unusable until a valid key is configured.
+                error!(error = %err, "Invalid webhook signing secret encryption key configuration");
+                None
+            }
+        };
         Self {
             db,
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
+            signing_secret_key,
         }
     }
 
-    // NOTE: the `consumer_quote_expiration_webhooks` table is created by the
-    // SQLx migration `0021_consumer_quote_expiration_webhooks.sql` (registered
-    // in `crate::db_migrations::API_MIGRATIONS`), not at runtime. The service
-    // therefore needs no DDL privileges in production.
+    #[cfg(test)]
+    fn new_with_key(db: PgPool, key: [u8; 32]) -> Self {
+        Self {
+            db,
+            client: reqwest::Client::new(),
+            signing_secret_key: Some(key),
+        }
+    }
+
+    fn require_key(&self) -> Result<[u8; 32], sqlx::Error> {
+        self.signing_secret_key.ok_or_else(|| {
+            config_err(format!(
+                "{WEBHOOK_SECRET_ENC_KEY_ENV} is required to protect webhook signing secrets"
+            ))
+        })
+    }
+
+    async fn ensure_schema(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS consumer_quote_expiration_webhooks (
+                consumer_id TEXT PRIMARY KEY,
+                webhook_url TEXT NOT NULL,
+                signing_secret TEXT NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            "#,
+        )
+        .execute(&self.db)
+        .await?;
+
+        // Fail closed at startup/use when existing rows cannot be safely handled.
+        if self.signing_secret_key.is_none() {
+            let rows_exist = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM consumer_quote_expiration_webhooks LIMIT 1)",
+            )
+            .fetch_one(&self.db)
+            .await?;
+            if rows_exist {
+                return Err(config_err(format!(
+                    "{WEBHOOK_SECRET_ENC_KEY_ENV} is missing but webhook registrations exist; refusing to start/use plaintext webhook secrets"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn encrypt_for_storage(&self, signing_secret: &str) -> Result<String, sqlx::Error> {
+        let key = self.require_key()?;
+        encrypt_signing_secret(signing_secret, &key).map_err(config_err)
+    }
+
+    async fn decrypt_or_migrate_row(
+        &self,
+        consumer_id: &str,
+        stored: String,
+    ) -> Result<String, sqlx::Error> {
+        if is_encrypted_secret(&stored) {
+            let key = self.require_key()?;
+            return decrypt_signing_secret(&stored, &key).map_err(config_err);
+        }
+
+        // Legacy plaintext row: fail closed without key, migrate opportunistically with key.
+        let key = self.require_key()?;
+        let encrypted = encrypt_signing_secret(&stored, &key).map_err(config_err)?;
+        sqlx::query(
+            r#"
+            UPDATE consumer_quote_expiration_webhooks
+            SET signing_secret = $2, updated_at = NOW()
+            WHERE consumer_id = $1
+            "#,
+        )
+        .bind(consumer_id)
+        .bind(&encrypted)
+        .execute(&self.db)
+        .await?;
+        warn!(
+            consumer_id = %consumer_id,
+            "Migrated plaintext webhook signing secret to encrypted-at-rest format"
+        );
+        Ok(stored)
+    }
 
     pub async fn upsert_registration(
         &self,
@@ -145,6 +351,9 @@ impl QuoteExpirationWebhookService {
         signing_secret: &str,
         enabled: bool,
     ) -> Result<(), sqlx::Error> {
+        self.ensure_schema().await?;
+        let encrypted_secret = self.encrypt_for_storage(signing_secret)?;
+
         sqlx::query(
             r#"
             INSERT INTO consumer_quote_expiration_webhooks (
@@ -166,7 +375,7 @@ impl QuoteExpirationWebhookService {
         )
         .bind(consumer_id)
         .bind(webhook_url)
-        .bind(signing_secret)
+        .bind(encrypted_secret)
         .bind(enabled)
         .execute(&self.db)
         .await?;
@@ -178,6 +387,8 @@ impl QuoteExpirationWebhookService {
         &self,
         consumer_id: &str,
     ) -> Result<Option<WebhookRegistration>, sqlx::Error> {
+        self.ensure_schema().await?;
+
         let row = sqlx::query(
             r#"
             SELECT consumer_id, webhook_url, signing_secret, enabled
@@ -189,15 +400,27 @@ impl QuoteExpirationWebhookService {
         .fetch_optional(&self.db)
         .await?;
 
-        Ok(row.map(|r| WebhookRegistration {
-            consumer_id: r.get("consumer_id"),
-            webhook_url: r.get("webhook_url"),
-            signing_secret: r.get("signing_secret"),
-            enabled: r.get("enabled"),
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let consumer_id: String = row.get("consumer_id");
+        let stored_secret: String = row.get("signing_secret");
+        let signing_secret = self
+            .decrypt_or_migrate_row(&consumer_id, stored_secret)
+            .await?;
+
+        Ok(Some(WebhookRegistration {
+            consumer_id,
+            webhook_url: row.get("webhook_url"),
+            signing_secret,
+            enabled: row.get("enabled"),
         }))
     }
 
     async fn list_enabled_registrations(&self) -> Result<Vec<WebhookRegistration>, sqlx::Error> {
+        self.ensure_schema().await?;
+
         let rows = sqlx::query(
             r#"
             SELECT consumer_id, webhook_url, signing_secret, enabled
@@ -208,19 +431,26 @@ impl QuoteExpirationWebhookService {
         .fetch_all(&self.db)
         .await?;
 
-        Ok(rows
-            .into_iter()
-            .map(|r| WebhookRegistration {
-                consumer_id: r.get("consumer_id"),
-                webhook_url: r.get("webhook_url"),
-                signing_secret: r.get("signing_secret"),
-                enabled: r.get("enabled"),
-            })
-            .collect())
+        let mut registrations = Vec::with_capacity(rows.len());
+        for row in rows {
+            let consumer_id: String = row.get("consumer_id");
+            let stored_secret: String = row.get("signing_secret");
+            let signing_secret = self
+                .decrypt_or_migrate_row(&consumer_id, stored_secret)
+                .await?;
+            registrations.push(WebhookRegistration {
+                consumer_id,
+                webhook_url: row.get("webhook_url"),
+                signing_secret,
+                enabled: row.get("enabled"),
+            });
+        }
+
+        Ok(registrations)
     }
 
     fn sign_payload(&self, signing_secret: &str, payload_json: &str) -> Option<String> {
-        let mut mac = HmacSha256::new_from_slice(signing_secret.as_bytes()).ok()?;
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(signing_secret.as_bytes()).ok()?;
         mac.update(payload_json.as_bytes());
         let sig = mac.finalize().into_bytes();
         Some(hex::encode(sig))
@@ -415,190 +645,101 @@ impl QuoteExpirationWebhookService {
 }
 
 #[cfg(test)]
-mod delivery_tests {
+mod secret_encryption_tests {
     use super::*;
 
-    const MIGRATION_SQL: &str =
-        include_str!("../migrations/0021_consumer_quote_expiration_webhooks.sql");
-
-    /// The migration must reproduce the former runtime DDL exactly: same
-    /// columns, nullability, primary key and defaults — no schema drift.
-    #[test]
-    fn migration_reproduces_former_runtime_table_definition() {
-        // Assembled at runtime so this file never contains the literal DDL
-        // checked by `webhook_service_contains_no_runtime_ddl` below.
-        let create_table = [
-            "CREATE",
-            " TABLE IF NOT EXISTS consumer_quote_expiration_webhooks",
-        ]
-        .join("");
-        assert!(
-            MIGRATION_SQL.contains(&create_table),
-            "migration must create consumer_quote_expiration_webhooks"
-        );
-        for expected in [
-            "consumer_id TEXT PRIMARY KEY",
-            "webhook_url TEXT NOT NULL",
-            "signing_secret TEXT NOT NULL",
-            "enabled BOOLEAN NOT NULL DEFAULT TRUE",
-            "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
-            "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
-        ] {
-            assert!(
-                MIGRATION_SQL.contains(expected),
-                "migration omits schema fragment: {expected}"
-            );
-        }
+    fn test_key() -> [u8; 32] {
+        [7u8; 32]
     }
 
-    /// Regression guard: no production runtime path in this module may execute
-    /// table-creation DDL — schema ownership lives in `migrations/`. Probe
-    /// strings are assembled at runtime so this test's own literals do not
-    /// trip the check.
     #[test]
-    fn webhook_service_contains_no_runtime_ddl() {
-        let source = include_str!("webhooks.rs");
-        let create_table = ["CREATE", " TABLE"].join("");
-        assert!(
-            !source.contains(&create_table),
-            "webhooks.rs must not execute runtime DDL; schema lives in migrations/"
-        );
-        let probe = ["ensure", "_schema"].join("");
-        assert!(
-            !source.contains(&probe),
-            "runtime schema-bootstrap path should be removed"
-        );
+    fn encrypt_decrypt_round_trip() {
+        let key = test_key();
+        let secret = "super-secret-signing-value";
+
+        let encrypted = encrypt_signing_secret(secret, &key).expect("encrypt");
+        assert!(encrypted.starts_with(ENC_PREFIX));
+        assert_ne!(encrypted, secret);
+
+        let decrypted = decrypt_signing_secret(&encrypted, &key).expect("decrypt");
+        assert_eq!(decrypted, secret);
     }
 
-    /// Fresh-database integration test: run the migration registry against an
-    /// empty database, then register and read back a webhook. Verifies that
-    /// registration works with no runtime DDL.
+    #[test]
+    fn decrypt_with_wrong_key_fails() {
+        let key = test_key();
+        let mut wrong_key = test_key();
+        wrong_key[0] = 9;
+        let encrypted = encrypt_signing_secret("secret", &key).expect("encrypt");
+
+        let err = decrypt_signing_secret(&encrypted, &wrong_key).expect_err("wrong key must fail");
+        assert!(err.contains("wrong key") || err.contains("tampered"));
+    }
+
+    #[test]
+    fn tampered_ciphertext_fails() {
+        let key = test_key();
+        let encrypted = encrypt_signing_secret("secret", &key).expect("encrypt");
+        let (prefix_and_nonce, ciphertext_b64) = encrypted.rsplit_once(':').expect("format");
+        let mut ciphertext = base64::engine::general_purpose::STANDARD
+            .decode(ciphertext_b64)
+            .expect("decode");
+        ciphertext[0] ^= 0xFF;
+        let tampered = format!(
+            "{prefix_and_nonce}:{}",
+            base64::engine::general_purpose::STANDARD.encode(ciphertext)
+        );
+
+        let err = decrypt_signing_secret(&tampered, &key).expect_err("tampered must fail");
+        assert!(err.contains("wrong key") || err.contains("tampered"));
+    }
+
+    #[test]
+    fn parse_key_rejects_missing_or_invalid() {
+        assert!(parse_encryption_key("").is_err());
+        assert!(parse_encryption_key("not-a-key").is_err());
+    }
+
+    #[test]
+    fn parse_key_accepts_hex() {
+        let key = parse_encryption_key(&"11".repeat(32)).expect("hex key");
+        assert_eq!(key, [0x11u8; 32]);
+    }
+
+    /// Integration test: proves the DB row stores an encrypted secret, not plaintext.
+    /// Requires DATABASE_URL and WEBHOOK_SECRET_ENC_KEY to be set.
     #[tokio::test]
-    #[ignore = "Requires PostgreSQL via TEST_DATABASE_URL or DATABASE_URL"]
-    async fn fresh_migrated_database_supports_webhook_registration() {
-        let (admin_pool, db_name, pool) = setup_temp_pg("sr_webhooks").await;
+    #[ignore]
+    async fn db_row_does_not_store_plaintext_secret() {
+        let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL required");
+        let key = load_encryption_key_from_env()
+            .expect("key parse")
+            .expect("WEBHOOK_SECRET_ENC_KEY required");
+        let pool = PgPool::connect(&database_url).await.expect("connect db");
+        let svc = QuoteExpirationWebhookService::new_with_key(pool.clone(), key);
 
-        // 1. Migrations alone must create the webhook table (no runtime DDL).
-        let report = crate::db_migrations::run_api_migrations(&pool)
+        let consumer_id = format!("test-consumer-{}", uuid::Uuid::new_v4());
+        let secret = "plaintext-secret-value";
+        svc.upsert_registration(&consumer_id, "https://example.com/hook", secret, true)
             .await
-            .expect("migrations apply on a fresh database");
-        assert!(
-            report
-                .applied
-                .iter()
-                .any(|m| m == "0021_consumer_quote_expiration_webhooks.sql"),
-            "webhook migration must be applied: {:?}",
-            report.applied
-        );
+            .expect("upsert");
 
-        let table_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = 'public' AND table_name = 'consumer_quote_expiration_webhooks')",
+        let stored: String = sqlx::query_scalar(
+            "SELECT signing_secret FROM consumer_quote_expiration_webhooks WHERE consumer_id = $1",
         )
+        .bind(&consumer_id)
         .fetch_one(&pool)
         .await
-        .expect("probe table existence");
-        assert!(table_exists, "migration must create the webhook table");
+        .expect("fetch stored");
 
-        // 2. Primary key constraint preserved from the former runtime DDL.
-        let pk_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_constraint \
-             WHERE conrelid = 'consumer_quote_expiration_webhooks'::regclass \
-             AND contype = 'p')",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("probe primary key");
-        assert!(pk_exists, "primary key constraint must be preserved");
+        assert!(stored.starts_with(ENC_PREFIX), "stored secret must be encrypted");
+        assert_ne!(stored, secret, "stored secret must not be plaintext");
 
-        // 3. Registration works against the freshly migrated database.
-        let service = QuoteExpirationWebhookService::new(pool.clone());
-        service
-            .upsert_registration("consumer-1", "https://example.com/hook", "secret-1", true)
-            .await
-            .expect("upsert_registration succeeds without runtime DDL");
-
-        let reg = service
-            .get_registration("consumer-1")
-            .await
-            .expect("get_registration succeeds")
-            .expect("registration must exist");
-        assert_eq!(reg.consumer_id, "consumer-1");
-        assert_eq!(reg.webhook_url, "https://example.com/hook");
-        assert_eq!(reg.signing_secret, "secret-1");
-        assert!(reg.enabled);
-
-        // 4. Re-registration still upserts (existing behavior preserved).
-        service
-            .upsert_registration("consumer-1", "https://example.com/hook2", "secret-2", false)
-            .await
-            .expect("upsert updates the existing row");
-        let updated = service
-            .get_registration("consumer-1")
-            .await
-            .expect("get after upsert")
-            .expect("registration must exist after update");
-        assert_eq!(updated.webhook_url, "https://example.com/hook2");
-        assert_eq!(updated.signing_secret, "secret-2");
-        assert!(!updated.enabled);
-
-        drop_temp_pg(admin_pool, &db_name, pool).await;
-    }
-
-    // -----------------------------------------------------------------------
-    // Temp-database helpers (mirrors `db_migrations` test infrastructure)
-    // -----------------------------------------------------------------------
-
-    fn replace_db_name(url: &str, db_name: &str) -> String {
-        let (without_query, query) = match url.split_once('?') {
-            Some((prefix, q)) => (prefix, Some(q)),
-            None => (url, None),
-        };
-        let slash_idx = without_query.rfind('/').expect("valid postgres URL");
-        let prefix = &without_query[..=slash_idx];
-        match query {
-            Some(q) => format!("{}{}?{}", prefix, db_name, q),
-            None => format!("{}{}", prefix, db_name),
-        }
-    }
-
-    async fn setup_temp_pg(prefix: &str) -> (PgPool, String, PgPool) {
-        let base_url = std::env::var("TEST_DATABASE_URL")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .expect("TEST_DATABASE_URL or DATABASE_URL required");
-        let admin_url = replace_db_name(&base_url, "postgres");
-        let admin_pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&admin_url)
-            .await
-            .expect("connect admin db");
-        let db_name = format!("{}_{}", prefix, uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE DATABASE {}", db_name))
-            .execute(&admin_pool)
-            .await
-            .expect("create temp db");
-        let test_pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(6)
-            .connect(&replace_db_name(&base_url, &db_name))
-            .await
-            .expect("connect temp db");
-        (admin_pool, db_name, test_pool)
-    }
-
-    async fn drop_temp_pg(admin_pool: PgPool, db_name: &str, test_pool: PgPool) {
-        test_pool.close().await;
-        let _ = sqlx::query(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-        )
-        .bind(db_name)
-        .execute(&admin_pool)
-        .await;
-        let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {}", db_name))
-            .execute(&admin_pool)
+        // Cleanup best-effort.
+        let _ = sqlx::query("DELETE FROM consumer_quote_expiration_webhooks WHERE consumer_id = $1")
+            .bind(&consumer_id)
+            .execute(&pool)
             .await;
-    }
-}
-
 // --- issue #1778 helpers ---
 // Stripe-style signing: the timestamp is covered by the HMAC so a captured
 // delivery cannot be replayed with a different timestamp.

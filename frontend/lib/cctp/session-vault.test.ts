@@ -5,6 +5,7 @@ import {
   loadCctpSession,
   buildCctpSessionRecord,
   clearCctpSession,
+  saveCctpSession,
   sessionRequiresBindingRecovery,
   CCTP_SESSION_TTL_MS,
 } from './session-vault';
@@ -83,6 +84,85 @@ describe('session-vault pending EVM tx', () => {
 function save(record: ReturnType<typeof buildCctpSessionRecord>) {
   sessionStorage.setItem('stellarroute:cctp:v1', JSON.stringify(record));
 }
+
+function validRecord() {
+  return buildCctpSessionRecord({
+    transferId: 't1',
+    accessToken: 'secret-token',
+    idempotencyKey: 'k1',
+    recovery: {
+      corridorId: 'c1',
+      direction: 'evm_to_stellar',
+      sourceChainId: 'ethereum-sepolia',
+      destChainId: 'stellar',
+      amount: '10',
+      recipient: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+      walletBindings: defaultBindings() ?? undefined,
+    },
+  });
+}
+
+describe('session-vault storage unavailability', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reports a missing session when sessionStorage reads throw', () => {
+    sessionStorage.setItem('stellarroute:cctp:v1', 'sentinel');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+
+    expect(loadCctpSession()).toEqual({ ok: false, reason: 'missing' });
+  });
+
+  it('keeps bridge state updates flowing when sessionStorage writes throw', () => {
+    sessionStorage.setItem(
+      'stellarroute:cctp:v1',
+      JSON.stringify(validRecord())
+    );
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+
+    expect(() =>
+      saveCctpSession({ ...validRecord(), transferId: 't2' })
+    ).not.toThrow();
+
+    const patched = patchCctpSessionRecovery({
+      burnPrepareStep: 'burn_ready',
+    });
+    expect(patched?.recovery.burnPrepareStep).toBe('burn_ready');
+    // The pre-existing record remains loadable despite failed writes.
+    expect(loadCctpSession().ok).toBe(true);
+  });
+
+  it('swallows clear failures instead of interrupting recovery', () => {
+    sessionStorage.setItem('stellarroute:cctp:v1', 'sentinel');
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('storage locked');
+    });
+
+    expect(() => clearCctpSession()).not.toThrow();
+  });
+
+  it('setPendingEvmTx does not throw when persistence fails', () => {
+    sessionStorage.setItem(
+      'stellarroute:cctp:v1',
+      JSON.stringify(validRecord())
+    );
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+
+    const patched = setPendingEvmTx({ txHash: '0xdead', purpose: 'burn' });
+    expect(patched?.recovery.pendingEvmTx?.txHash).toBe('0xdead');
+  });
+});
 
 describe('patchCctpSessionRecovery', () => {
   beforeEach(() => {

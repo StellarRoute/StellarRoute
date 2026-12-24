@@ -137,4 +137,47 @@ describe("generateTransactionsCSV", () => {
     expect(onProgress).toHaveBeenNthCalledWith(1, 0.5);
     expect(onProgress).toHaveBeenNthCalledWith(2, 1);
   });
+
+  it.each([0, -1, -100, 0.5, 1.5, NaN, Infinity, -Infinity])(
+    "should reject invalid chunkSize (%s) before generating rows",
+    async (invalidChunkSize) => {
+      const onProgress = vi.fn();
+      await expect(
+        generateTransactionsCSV(mockTransactions, ["id", "status"], invalidChunkSize, onProgress)
+      ).rejects.toThrow(RangeError);
+      expect(onProgress).not.toHaveBeenCalled();
+    }
+  );
+
+  it("should export using default chunk size and report 100% progress", async () => {
+    const onProgress = vi.fn();
+    const csv = await generateTransactionsCSV(mockTransactions, ["id", "status"], undefined, onProgress);
+
+    const lines = csv.trim().split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe("ID,Status");
+    expect(lines[1]).toBe("tx-1,confirmed");
+    expect(lines[2]).toBe("tx-2,failed");
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(onProgress).toHaveBeenCalledWith(1);
+  });
+
+  it("should handle a final short chunk and write every row once", async () => {
+    const threeTransactions: TransactionRecord[] = [
+      ...mockTransactions,
+      {
+        ...mockTransactions[0],
+        id: "tx-3",
+        status: "pending",
+      },
+    ];
+    const onProgress = vi.fn();
+    const csv = await generateTransactionsCSV(threeTransactions, ["id"], 2, onProgress);
+
+    const lines = csv.trim().split("\n");
+    expect(lines).toEqual(["ID", "tx-1", "tx-2", "tx-3"]);
+    expect(onProgress).toHaveBeenCalledTimes(2);
+    expect(onProgress).toHaveBeenNthCalledWith(1, 2 / 3);
+    expect(onProgress).toHaveBeenNthCalledWith(2, 1);
+  });
 });

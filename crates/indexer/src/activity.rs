@@ -15,6 +15,7 @@ pub struct SwapActivity {
     pub ledger: i64,
     pub ledger_closed_at: Option<DateTime<Utc>>,
     pub paging_token: String,
+    pub tx_hash: Option<String>,
     pub sender: String,
     pub amount_in: i128,
     pub amount_out: i128,
@@ -58,6 +59,7 @@ pub fn parse_swap_event(event: &SorobanEvent) -> Result<Option<SwapActivity>> {
         ledger: event.ledger as i64,
         ledger_closed_at,
         paging_token: event.paging_token.clone(),
+        tx_hash: normalize_tx_hash(event.tx_hash.as_deref()),
         sender,
         amount_in: payload.amount_in,
         amount_out: payload.amount_out,
@@ -84,6 +86,7 @@ pub async fn ingest_swap_events(pool: &PgPool, events: &[SorobanEvent]) -> Resul
                 ledger,
                 ledger_closed_at,
                 paging_token,
+                tx_hash,
                 sender,
                 amount_in,
                 amount_out,
@@ -98,9 +101,10 @@ pub async fn ingest_swap_events(pool: &PgPool, events: &[SorobanEvent]) -> Resul
                 CAST($8 AS NUMERIC),
                 CAST($9 AS NUMERIC),
                 CAST($10 AS JSONB),
-                $11, $12
+                $11, $12, $13
             )
-            ON CONFLICT (event_id) DO NOTHING
+            ON CONFLICT (event_id) DO UPDATE
+            SET tx_hash = COALESCE(contract_swap_activity.tx_hash, EXCLUDED.tx_hash)
             "#,
         )
         .bind(&activity.event_id)
@@ -108,6 +112,7 @@ pub async fn ingest_swap_events(pool: &PgPool, events: &[SorobanEvent]) -> Resul
         .bind(activity.ledger)
         .bind(activity.ledger_closed_at)
         .bind(&activity.paging_token)
+        .bind(&activity.tx_hash)
         .bind(&activity.sender)
         .bind(activity.amount_in.to_string())
         .bind(activity.amount_out.to_string())
@@ -132,6 +137,14 @@ struct ParsedPayload {
     route: Value,
     source_asset: Option<String>,
     destination_asset: Option<String>,
+}
+
+fn normalize_tx_hash(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 fn parse_payload(event: &SorobanEvent) -> Result<ParsedPayload> {
@@ -251,6 +264,7 @@ mod tests {
             contract_id: "CROUTER".to_string(),
             id: "evt-1".to_string(),
             paging_token: "42-1".to_string(),
+            tx_hash: Some("txhash-abc-123".to_string()),
             topics: vec![
                 "StellarRoute".to_string(),
                 "swap".to_string(),
@@ -279,6 +293,8 @@ mod tests {
         .expect("swap event");
 
         assert_eq!(parsed.event_id, "evt-1");
+        assert_eq!(parsed.paging_token, "42-1");
+        assert_eq!(parsed.tx_hash.as_deref(), Some("txhash-abc-123"));
         assert_eq!(parsed.sender, "GTRADER");
         assert_eq!(parsed.amount_in, 1000);
         assert_eq!(parsed.amount_out, 987);
@@ -293,5 +309,22 @@ mod tests {
         event.in_successful_contract_call = false;
 
         assert!(parse_swap_event(&event).expect("parse").is_none());
+    }
+
+    #[test]
+    fn preserves_missing_tx_hash_for_historical_records() {
+        let mut e = event(r#"{"amount_in":"1","amount_out":"2","fee_amount":"0"}"#);
+        e.tx_hash = None;
+        let parsed = parse_swap_event(&e).expect("parse").expect("swap");
+        assert_eq!(parsed.paging_token, "42-1");
+        assert_eq!(parsed.tx_hash, None);
+    }
+
+    #[test]
+    fn normalizes_blank_tx_hash_to_none() {
+        let mut e = event(r#"{"amount_in":"1","amount_out":"2","fee_amount":"0"}"#);
+        e.tx_hash = Some("   ".to_string());
+        let parsed = parse_swap_event(&e).expect("parse").expect("swap");
+        assert_eq!(parsed.tx_hash, None);
     }
 }

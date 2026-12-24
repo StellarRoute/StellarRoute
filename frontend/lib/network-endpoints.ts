@@ -66,9 +66,21 @@ function resolveEnvApiUrl(envKey: PublicApiEnvKey): string | undefined {
   return value ? normalizeApiOrigin(value) : undefined;
 }
 
+/** Copy surfaced when a production build has no API URL configured. */
+export const API_NOT_CONFIGURED_MESSAGE = 'API not configured';
+
+function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
+
 /**
  * Resolve the StellarRoute API origin for the selected Stellar network (no `/api/v1` suffix).
  * Per-network env vars take precedence; falls back to shared NEXT_PUBLIC_API_URL / proxy.
+ *
+ * A production build with no API URL must never silently reach localhost, so it
+ * logs {@link API_NOT_CONFIGURED_MESSAGE} and returns the empty origin — the same
+ * "no origin configured" state used in proxy mode. Non-production keeps the
+ * `http://localhost:8080` default.
  */
 export function getApiBaseUrl(network: WalletNetwork | null): string {
   if (API_PROXY_ENABLED) {
@@ -88,6 +100,13 @@ export function getApiBaseUrl(network: WalletNetwork | null): string {
   const sharedUrl = resolveEnvApiUrl('NEXT_PUBLIC_API_URL');
   if (sharedUrl) {
     return sharedUrl;
+  }
+
+  if (isProductionRuntime()) {
+    console.error(
+      `[network-endpoints] ${API_NOT_CONFIGURED_MESSAGE}: set NEXT_PUBLIC_API_URL, NEXT_PUBLIC_API_URL_TESTNET, or NEXT_PUBLIC_API_URL_MAINNET.`,
+    );
+    return '';
   }
 
   return 'http://localhost:8080';

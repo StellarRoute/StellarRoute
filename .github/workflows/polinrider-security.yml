@@ -1,0 +1,82 @@
+name: PolinRider Security Scan
+
+# Defensive malware-indicator scan (read-only):
+#   - workflow permissions: contents: read, nothing else
+#   - actions pinned by full commit SHA; persist-credentials: false
+#   - no dependency installs, no third-party scripts, no secrets
+#   - scanned files are only read (grep / file), never executed
+#   - on pull requests the scanner is taken from the base branch, so a PR
+#     cannot change the rules it is checked against
+#
+# Status check name: "PolinRider Security Scan".
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: polinrider-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  polinrider-scan:
+    name: PolinRider Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select scanner
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          SCANNER="$RUNNER_TEMP/scan-polinrider.sh"
+          if [ "$EVENT" = "pull_request" ] && git cat-file -e "$BASE_SHA:scripts/security/scan-polinrider.sh" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/security/scan-polinrider.sh" > "$SCANNER"
+            echo "Using scanner from base commit $BASE_SHA"
+          else
+            cp scripts/security/scan-polinrider.sh "$SCANNER"
+            echo "Using scanner from the checked-out tree"
+          fi
+          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
+
+      - name: Collect changed files (PR only)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed.txt" || true
+          echo "Changed files:"; cat "$RUNNER_TEMP/changed.txt"
+          {
+            echo "POLIN_CHANGED_FILES<<POLIN_EOF_5c1d"
+            cat "$RUNNER_TEMP/changed.txt"
+            echo "POLIN_EOF_5c1d"
+          } >> "$GITHUB_ENV"
+
+      - name: Repository scan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            bash "$SCANNER" . pr-files
+          else
+            bash "$SCANNER" . repo
+          fi
+
+      - name: Scanner self-test
+        run: bash "$SCANNER" . self-test

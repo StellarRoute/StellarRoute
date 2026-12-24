@@ -18,6 +18,47 @@ export type FlagName =
 
 export type FlagMap = Partial<Record<FlagName, boolean>>;
 
+const ALL_FLAG_NAMES: readonly FlagName[] = [
+  'routes_beta',
+  'batch_swaps',
+  'swap_ui_v2',
+  'transaction_history',
+  'advanced_slippage',
+  'real_xdr',
+  'analytics',
+  'ai_agent',
+  'card',
+  'history_csv_export',
+  'settings_theme_preview',
+  'corridor_keyboard_nav',
+];
+
+/**
+ * Trust-boundary sanitizer for remotely sourced flag payloads.
+ * Keeps only known flag names whose values are strictly booleans; drops
+ * strings ("false"), null, numbers, arrays, and unknown keys so downstream
+ * boolean-typed consumers never see coercible garbage.
+ */
+export function sanitizeFlagMap(raw: unknown): FlagMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const source = raw as Record<string, unknown>;
+  const sanitized: FlagMap = {};
+  for (const flag of ALL_FLAG_NAMES) {
+    const value = source[flag];
+    if (typeof value === 'boolean') sanitized[flag] = value;
+  }
+  return sanitized;
+}
+
+/** Reads window flag overrides, dropping any non-boolean values. */
+export function readWindowFlagOverrides(): FlagMap {
+  if (typeof window === 'undefined') return {};
+  const raw = (
+    window as { __STELLAR_ROUTE_FLAGS__?: unknown }
+  ).__STELLAR_ROUTE_FLAGS__;
+  return sanitizeFlagMap(raw);
+}
+
 /** Security-critical: secure API swap path — not remotely killable. */
 export const SECURITY_PINNED_FLAGS: ReadonlySet<FlagName> = new Set(['real_xdr']);
 
@@ -66,11 +107,44 @@ function readEnvFlag(flag: FlagName): boolean | undefined {
 }
 
 function readWindowFlag(flag: FlagName): boolean | undefined {
-  if (typeof window === 'undefined') return undefined;
-  const flags = (window as { __STELLAR_ROUTE_FLAGS__?: FlagMap })
-    .__STELLAR_ROUTE_FLAGS__;
-  if (flags?.[flag] !== undefined) return flags[flag]!;
+  const flags = readWindowFlagOverrides();
+  if (flags[flag] !== undefined) return flags[flag]!;
   return undefined;
+}
+
+const REMOTE_FETCH_MAX_ATTEMPTS = 3;
+const REMOTE_FETCH_RETRY_BASE_DELAY_MS = 200;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchRemoteFlagsOnce(url: string): Promise<FlagMap> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Flags fetch failed: ${res.status}`);
+  // Body is untrusted remote JSON — sanitize before use (see sanitizeFlagMap).
+  return sanitizeFlagMap(await res.json());
+}
+
+async function fetchRemoteFlagsWithRetry(url: string): Promise<FlagMap> {
+  let lastError: unknown = null;
+  for (
+    let attempt = 1;
+    attempt <= REMOTE_FETCH_MAX_ATTEMPTS;
+    attempt += 1
+  ) {
+    try {
+      return await fetchRemoteFlagsOnce(url);
+    } catch (error) {
+      lastError = error;
+      if (attempt < REMOTE_FETCH_MAX_ATTEMPTS) {
+        await sleep(REMOTE_FETCH_RETRY_BASE_DELAY_MS * attempt);
+      }
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Flags fetch failed after retries');
 }
 
 async function fetchRemoteFlags(): Promise<FlagMap> {
@@ -80,21 +154,23 @@ async function fetchRemoteFlags(): Promise<FlagMap> {
   const url = process.env.NEXT_PUBLIC_FLAGS_URL;
   if (!url) return {};
 
-  remoteFetchPromise = fetch(url)
-    .then((res) => {
-      if (!res.ok) throw new Error(`Flags fetch failed: ${res.status}`);
-      return res.json() as Promise<FlagMap>;
-    })
+  const attempt = fetchRemoteFlagsWithRetry(url)
     .then((data) => {
       remoteFlags = data;
       return data;
     })
     .catch(() => {
-      remoteFlags = {};
+      // Transient failure: do NOT cache an empty map — leave remoteFlags
+      // unset and release the in-flight promise so the next caller retries
+      // discovery instead of hitting a permanent empty cache.
       return {};
+    })
+    .finally(() => {
+      if (remoteFetchPromise === attempt) remoteFetchPromise = null;
     });
 
-  return remoteFetchPromise;
+  remoteFetchPromise = attempt;
+  return attempt;
 }
 
 /**
@@ -129,12 +205,13 @@ function initialFlagLoading(flag: FlagName): boolean {
  * cannot disable the secure API prepare/sign/submit path.
  */
 export function resolveFlag(flag: FlagName, remote: FlagMap = {}): boolean {
+  const sanitizedRemote = sanitizeFlagMap(remote);
   if (SECURITY_PINNED_FLAGS.has(flag)) {
     const env = readEnvFlag(flag);
     if (env !== undefined) return env;
     return true;
   }
-  if (remote[flag] !== undefined) return remote[flag]!;
+  if (sanitizedRemote[flag] !== undefined) return sanitizedRemote[flag]!;
   const windowFlag = readWindowFlag(flag);
   if (windowFlag !== undefined) return windowFlag;
   const env = readEnvFlag(flag);

@@ -21,6 +21,21 @@ if [[ ! -f "${BACKUP_FILE}" ]]; then
   exit 1
 fi
 
+if [[ ! -r "${BACKUP_FILE}" || ! -s "${BACKUP_FILE}" ]]; then
+  echo "Backup file is empty or unreadable: ${BACKUP_FILE}" >&2
+  exit 1
+fi
+
+if ! gzip -t "${BACKUP_FILE}" 2>/dev/null; then
+  echo "Invalid or corrupt gzip archive: ${BACKUP_FILE}" >&2
+  exit 1
+fi
+
+if [[ "$(gzip -dc "${BACKUP_FILE}" | wc -c)" -eq 0 ]]; then
+  echo "Backup archive contains no SQL data: ${BACKUP_FILE}" >&2
+  exit 1
+fi
+
 if [[ ! -f "${ENV_FILE}" ]]; then
   echo "Missing ${ENV_FILE}." >&2
   exit 1
@@ -55,12 +70,12 @@ if [[ "${restore_exit}" -eq 0 ]]; then
   fi
 fi
 
-echo "Restarting API and indexer..."
-docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml --env-file .env.prod up -d api indexer
-
 if [[ "${restore_exit}" -ne 0 ]]; then
-  echo "Restore failed." >&2
+  echo "Restore failed. Leaving API and indexer stopped." >&2
   exit 1
 fi
+
+echo "Restarting API and indexer..."
+docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml --env-file .env.prod up -d api indexer
 
 echo "Restore completed from ${BACKUP_FILE}"

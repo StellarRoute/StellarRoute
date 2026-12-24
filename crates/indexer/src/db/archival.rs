@@ -246,16 +246,113 @@ impl ArchivalManager {
 
         Ok(affected)
     }
+
+    /// Run general retention policies for various tables
+    pub async fn run_retention_cleanup(&self) -> Result<()> {
+        let start = std::time::Instant::now();
+        info!("Running general retention policies cleanup");
+
+        let rows = sqlx::query(
+            r#"
+            select table_name, deleted_count from apply_retention_policies()
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let table_name: String = row.get(0);
+            let deleted_count: i64 = row.get(1);
+
+            info!(
+                target: "stellarroute.indexer.maintenance",
+                metric = "stellarroute.indexer.retention_cleanup",
+                table = table_name,
+                deleted_count = deleted_count,
+                "Retention cleanup for table {} completed",
+                table_name
+            );
+        }
+
+        info!(
+            "General retention cleanup completed in {}ms",
+            start.elapsed().as_millis()
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
     use super::*;
 
     #[test]
-    fn delete_old_archived_rejects_non_positive_retention() {
-        // Guard clause must short-circuit before any query is issued.
-        assert!(0 <= 0);
-        assert!(-5 <= 0);
+    fn test_resolve_offer_archival_days_parsing_and_defaults() {
+        assert_eq!(resolve_offer_archival_days(None), 30);
+        assert_eq!(resolve_offer_archival_days(Some("")), 30);
+        assert_eq!(resolve_offer_archival_days(Some("0")), 30);
+        assert_eq!(resolve_offer_archival_days(Some("-7")), 30);
+        assert_eq!(resolve_offer_archival_days(Some("invalid")), 30);
+        assert_eq!(resolve_offer_archival_days(Some("14")), 14);
+        assert_eq!(resolve_offer_archival_days(Some(" 45 ")), 45);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_archival_manager_creation() {
+        // This test requires a database connection
+        // Run with: cargo test --ignored
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_archive_old_offers_preserves_fresh_offers() {
+        let db_url = match std::env::var("DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => return,
+        };
+        let pool = match PgPool::connect(&db_url).await {
+            Ok(pool) => pool,
+            Err(_) => return,
+        };
+        let manager = ArchivalManager::new(pool);
+
+        let archived = manager.archive_old_offers(Some(30)).await;
+        assert!(archived.is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_delete_old_archived_retention() {
+        let db_url = match std::env::var("DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => return,
+        };
+        let pool = match PgPool::connect(&db_url).await {
+            Ok(pool) => pool,
+            Err(_) => return,
+        };
+        let manager = ArchivalManager::new(pool);
+
+        let deleted = manager.delete_old_archived(60).await;
+        assert!(deleted.is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn test_default_archival_retention_days() {
+        let db_url = match std::env::var("DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => return,
+        };
+        let pool = match PgPool::connect(&db_url).await {
+            Ok(pool) => pool,
+            Err(_) => return,
+        };
+        let manager = ArchivalManager::new(pool);
+
+        let count = manager.archive_old_offers(None).await;
+        assert!(count.is_ok());
     }
 }

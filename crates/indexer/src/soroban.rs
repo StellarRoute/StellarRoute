@@ -125,6 +125,8 @@ pub struct SorobanEvent {
     pub id: String,
     #[serde(rename = "pagingToken")]
     pub paging_token: String,
+    #[serde(rename = "txHash", alias = "transactionHash", default)]
+    pub tx_hash: Option<String>,
     #[serde(rename = "topic")]
     pub topics: Vec<String>,
     #[serde(rename = "value")]

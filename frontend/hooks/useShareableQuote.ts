@@ -11,6 +11,19 @@ export interface ShareableQuoteParams {
 
 const MAX_URL_LENGTH = 2048;
 const STALE_THRESHOLD_MS = 60_000; // 1 minute
+const STRICT_DECIMAL_PATTERN = /^\d+(?:\.\d+)?$/;
+
+function parseStrictDecimal(raw: string): { value: string; numeric: number } | null {
+  const trimmed = raw.trim();
+  if (!STRICT_DECIMAL_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  return { value: trimmed, numeric };
+}
 
 /**
  * Hook for generating and parsing shareable quote URLs
@@ -35,22 +48,22 @@ export function useShareableQuote() {
       return null;
     }
 
-    // Sanitize and validate amount
-    if (amount.includes('-')) {
-      return null;
-    }
-    const sanitizedAmount = amount.replace(/[^0-9.]/g, '');
-    if (!sanitizedAmount || parseFloat(sanitizedAmount) <= 0) {
+    // Strictly validate amount without stripping/rewriting malformed characters
+    const parsedAmount = parseStrictDecimal(amount);
+    if (!parsedAmount || parsedAmount.numeric <= 0) {
       return null;
     }
 
-    // Sanitize and validate slippage
+    // Strictly validate slippage if provided
     let sanitizedSlippage: string | undefined;
     if (slippage) {
-      sanitizedSlippage = slippage.replace(/[^0-9.]/g, '');
-      const slippageNum = parseFloat(sanitizedSlippage);
-      if (slippageNum < 0 || slippageNum > 50) {
-        sanitizedSlippage = undefined;
+      const parsedSlippage = parseStrictDecimal(slippage);
+      if (
+        parsedSlippage &&
+        parsedSlippage.numeric >= 0 &&
+        parsedSlippage.numeric <= 50
+      ) {
+        sanitizedSlippage = parsedSlippage.value;
       }
     }
 
@@ -71,7 +84,7 @@ export function useShareableQuote() {
     return {
       from,
       to,
-      amount: sanitizedAmount,
+      amount: parsedAmount.value,
       slippage: sanitizedSlippage,
       side: sanitizedSide,
     };

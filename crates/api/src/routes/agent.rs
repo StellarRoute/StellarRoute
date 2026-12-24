@@ -8,7 +8,9 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
-    agent::{list_agent_tools, AgentToolsResponse},
+    agent::{
+        list_agent_tools, tools::supported_agent_tool_names, AgentToolsResponse,
+    },
     models::ApiErrorCode,
 };
 
@@ -125,6 +127,30 @@ pub async fn agent_intents_validate(Json(body): Json<serde_json::Value>) -> impl
             .into_response();
     }
 
+    let intent_type = body
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let supported_types = supported_agent_tool_names();
+    if !supported_types
+        .iter()
+        .any(|supported| supported == intent_type)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": {
+                    "code": ApiErrorCode::ValidationError.as_str(),
+                    "message": format!(
+                        "type is missing or unsupported; allowed types: {}",
+                        supported_types.join(", ")
+                    )
+                }
+            })),
+        )
+            .into_response();
+    }
+
     let amount = body
         .get("amount")
         .and_then(|v| v.as_str())
@@ -145,40 +171,21 @@ pub async fn agent_intents_validate(Json(body): Json<serde_json::Value>) -> impl
             .into_response();
     }
 
-    let parsed: Result<f64, _> = amount.parse();
-    match parsed {
-        Ok(v) if v > 0.0 => {}
-        Ok(_) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({
-                    "error": {
-                        "code": ApiErrorCode::ValidationError.as_str(),
-                        "message": format!("amount must be positive, got {}", amount)
-                    }
-                })),
-            )
-                .into_response();
-        }
-        Err(_) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({
-                    "error": {
-                        "code": ApiErrorCode::ValidationError.as_str(),
-                        "message": format!("amount '{}' is not a valid number", amount)
-                    }
-                })),
-            )
-                .into_response();
-        }
+    if parse_valid_amount(&amount).is_none() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": {
+                    "code": ApiErrorCode::ValidationError.as_str(),
+                    "message": format!(
+                        "amount must be a positive finite decimal with at most 7 fractional digits, got {}",
+                        amount
+                    )
+                }
+            })),
+        )
+            .into_response();
     }
-
-    let intent_type = body
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
 
     (
         StatusCode::OK,
@@ -188,4 +195,53 @@ pub async fn agent_intents_validate(Json(body): Json<serde_json::Value>) -> impl
         })),
     )
         .into_response()
+}
+
+fn parse_valid_amount(amount: &str) -> Option<f64> {
+    let mut parts = amount.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+
+    let is_decimal = !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match (fraction, parts.next()) {
+            (None, None) => true,
+            (Some(fraction), None) => {
+                !fraction.is_empty()
+                    && fraction.len() <= 7
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            _ => false,
+        };
+    if !is_decimal {
+        return None;
+    }
+
+    let value = amount.parse::<f64>().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_valid_amount;
+
+    #[test]
+    fn amount_validation_rejects_non_decimal_and_out_of_range_values() {
+        for amount in ["inf", "NaN", "1e400", "1e2", "0.00000001", "-1"] {
+            assert!(
+                parse_valid_amount(amount).is_none(),
+                "expected {amount} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn amount_validation_accepts_positive_decimal_values() {
+        for amount in ["10.5", "1.25", "1"] {
+            assert!(
+                parse_valid_amount(amount).is_some(),
+                "expected {amount} to be accepted"
+            );
+        }
+    }
 }

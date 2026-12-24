@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CARD_NICKNAME_STORAGE_PREFIX,
@@ -77,5 +77,45 @@ describe('card nickname storage', () => {
     expect(resetCardNickname(ADDRESS)).toBe(DEFAULT_CARD_NICKNAME);
     expect(loadCardNickname(ADDRESS)).toBeNull();
     expect(loadCardNickname(OTHER_ADDRESS)).toBe('Subscriptions');
+  });
+
+  it('falls back to the default nickname when localStorage reads throw', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+
+    expect(loadCardNickname(ADDRESS)).toBeNull();
+    expect(getCardNickname(ADDRESS)).toBe(DEFAULT_CARD_NICKNAME);
+
+    vi.mocked(Storage.prototype.getItem).mockRestore();
+  });
+
+  it('still returns the sanitized nickname when localStorage writes throw', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+
+    expect(saveCardNickname(ADDRESS, 'Travel Card')).toBe('Travel Card');
+
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    expect(loadCardNickname(ADDRESS)).toBeNull();
+  });
+
+  it('keeps reset working when localStorage removal throws', () => {
+    saveCardNickname(ADDRESS, 'Travel');
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('storage locked');
+    });
+
+    expect(resetCardNickname(ADDRESS)).toBe(DEFAULT_CARD_NICKNAME);
+
+    vi.mocked(Storage.prototype.removeItem).mockRestore();
+    // Removal is best-effort: a throwing storage keeps the persisted value.
+    expect(loadCardNickname(ADDRESS)).toBe('Travel');
+  });
+
+  it('falls back to the default nickname for an unusable address', () => {
+    expect(loadCardNickname('  ')).toBeNull();
+    expect(getCardNickname('  ')).toBe(DEFAULT_CARD_NICKNAME);
   });
 });

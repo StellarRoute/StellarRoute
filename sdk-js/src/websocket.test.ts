@@ -90,6 +90,14 @@ class VirtualClock implements Clock {
   }
 }
 
+function seededRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 9301 + 49297) % 233280;
+    return state / 233280;
+  };
+}
+
 describe('StellarRouteWebSocket', () => {
   let client: StellarRouteWebSocket;
   let clock: Clock;
@@ -329,6 +337,7 @@ describe('StellarRouteWebSocket', () => {
         webSocketFactory: vWsFactory,
         initialBackoffMs: 1000,
         maxReconnectAttempts: 3,
+        random: () => 0.5,
       });
     });
 
@@ -364,12 +373,12 @@ describe('StellarRouteWebSocket', () => {
       MockWebSocket.instances[0].close(1006, 'Abnormal Closure');
       expect(client.getState()).toBe('disconnected');
       
-      // Should schedule reconnect in 1000ms
-      vClock.tick(500);
+      // Full jitter halves the 1000ms exponential delay for this random source.
+      vClock.tick(499);
       expect(client.getState()).toBe('disconnected');
       expect(MockWebSocket.instances.length).toBe(1);
       
-      vClock.tick(500);
+      vClock.tick(1);
       expect(client.getState()).toBe('connecting');
       expect(MockWebSocket.instances.length).toBe(2);
       
@@ -378,27 +387,48 @@ describe('StellarRouteWebSocket', () => {
       expect(client.getState()).toBe('connected');
     });
 
+    it('applies deterministic full jitter from the injected seeded random source', async () => {
+      const delay = Math.floor(600 * seededRandom(42)());
+      client = new StellarRouteWebSocket('ws://localhost:8080', {
+        clock: vClock,
+        webSocketFactory: vWsFactory,
+        initialBackoffMs: 1000,
+        maxBackoffMs: 600,
+        random: seededRandom(42),
+      });
+
+      client.connect().catch(() => {});
+      vClock.tick(10);
+      MockWebSocket.instances[0].close(1006);
+
+      vClock.tick(delay - 1);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      vClock.tick(1);
+      expect(client.getState()).toBe('connecting');
+      expect(MockWebSocket.instances).toHaveLength(2);
+    });
+
     it('should handle multiple failures with exponential backoff', async () => {
       client.connect().catch(() => {});
       vClock.tick(10);
       
       // 1st failure
       MockWebSocket.instances[0].close(1006);
-      vClock.tick(1000); // 1s backoff
+      vClock.tick(500); // 1s exponential backoff with 50% jitter
       expect(client.getState()).toBe('connecting');
       
       // 2nd failure (immediate)
       MockWebSocket.instances[1].close(1006);
       expect(client.getState()).toBe('disconnected');
       
-      vClock.tick(1999);
+      vClock.tick(999);
       expect(client.getState()).toBe('disconnected');
-      vClock.tick(1); // 2s backoff
+      vClock.tick(1); // 2s exponential backoff with 50% jitter
       expect(client.getState()).toBe('connecting');
       
       // 3rd failure
       MockWebSocket.instances[2].close(1006);
-      vClock.tick(4000); // 4s backoff
+      vClock.tick(2000); // 4s exponential backoff with 50% jitter
       expect(client.getState()).toBe('connecting');
     });
   });

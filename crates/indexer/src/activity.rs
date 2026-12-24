@@ -230,7 +230,9 @@ fn parse_json_i128(raw: &Value) -> Option<i128> {
             if let Some(v) = number.as_u64() {
                 return Some(i128::from(v));
             }
-            number.as_str().and_then(|s| s.parse::<i128>().ok())
+            // Larger values arrive as f64 without serde_json's arbitrary_precision
+            // feature; reject them rather than lose precision.
+            None
         }
         Value::String(s) => s.parse::<i128>().ok(),
         _ => None,

@@ -337,6 +337,48 @@ mod tests {
     }
 }
 
+// --- issue #1777 helpers ---
+// Reject webhook URLs that resolve to non-public addresses (SSRF defence).
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr::*;
+    match ip {
+        V4(a) => a.is_loopback() || a.is_private() || a.is_link_local()
+            || a.is_unspecified() || (a.octets()[0] == 100 && (a.octets()[1] & 0xc0) == 64),
+        V6(a) => a.is_loopback() || a.is_unspecified()
+            || a.segments()[0] & 0xfe00 == 0xfc00,
+    }
+}
+
+fn validate_webhook_url(url: &str) -> Result<reqwest::Url, &'static str> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_webhook_url")?;
+    if parsed.scheme() != "https" { return Err("invalid_webhook_url"); }
+    if let Some(host) = parsed.host_str() {
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            if is_disallowed_ip(ip) { return Err("webhook_target_not_public"); }
+        }
+        if host == "localhost" { return Err("webhook_target_not_public"); }
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod issue_1777_tests {
+    use super::*;
+    #[test]
+    fn rejects_private_and_metadata_addresses() {
+        for u in ["https://127.0.0.1/", "https://[::1]/", "https://10.0.0.1/",
+                  "https://172.16.0.1/", "https://192.168.1.1/",
+                  "https://169.254.169.254/", "https://100.64.0.1/",
+                  "https://localhost/"] {
+            assert!(validate_webhook_url(u).is_err(), "{} should be rejected", u);
+        }
+    }
+    #[test]
+    fn accepts_public_host() {
+        assert!(validate_webhook_url("https://api.example.com/hook").is_ok());
+    }
+}
+
 // --- issue #1779 helpers ---
 const MIN_SECRET_BYTES: usize = 32;
 

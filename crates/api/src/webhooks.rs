@@ -253,7 +253,7 @@ impl QuoteExpirationWebhookService {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+                .unwrap_or_else(|_| reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("client")),
             signing_secret_key,
         }
     }

@@ -26,3 +26,7 @@ export function formatTradeAmount(amount: string): string {
 
   return truncatedFraction ? `${normalizedInteger}.${truncatedFraction}` : normalizedInteger;
 }
+
+export function stellarExplorerUrl(txHash: string): string {
+  return `https://stellar.expert/explorer/public/tx/${txHash}`;
+}

@@ -53,7 +53,41 @@ const TERMINAL_PURGE_STATUSES = new Set([
 ]);
 
 function isBrowserSession(): boolean {
-  return typeof window !== 'undefined' && typeof sessionStorage !== 'undefined';
+  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') {
+    return false;
+  }
+  try {
+    void sessionStorage.length;
+    return true;
+  } catch {
+    // Accessing sessionStorage itself can throw when storage is disabled.
+    return false;
+  }
+}
+
+function safeSessionWrite(record: CctpSessionRecord): void {
+  try {
+    sessionStorage.setItem(VAULT_KEY, JSON.stringify(record));
+  } catch {
+    // Storage unavailable (quota/security): keep in-memory bridge state
+    // updates flowing instead of interrupting the saga.
+  }
+}
+
+function safeSessionRead(): string | null {
+  try {
+    return sessionStorage.getItem(VAULT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function safeSessionClear(): void {
+  try {
+    sessionStorage.removeItem(VAULT_KEY);
+  } catch {
+    // Best-effort purge.
+  }
 }
 
 function validateRecord(raw: unknown): CctpSessionRecord | null {
@@ -80,14 +114,14 @@ function validateRecord(raw: unknown): CctpSessionRecord | null {
 
 export function saveCctpSession(record: CctpSessionRecord): void {
   if (!isBrowserSession()) return;
-  sessionStorage.setItem(VAULT_KEY, JSON.stringify(record));
+  safeSessionWrite(record);
 }
 
 export function loadCctpSession(now = Date.now()): CctpSessionLoadResult {
   if (!isBrowserSession()) {
     return { ok: false, reason: 'missing' };
   }
-  const raw = sessionStorage.getItem(VAULT_KEY);
+  const raw = safeSessionRead();
   if (!raw) return { ok: false, reason: 'missing' };
   try {
     const parsed = validateRecord(JSON.parse(raw));
@@ -146,7 +180,7 @@ export function clearPendingEvmTx(): CctpSessionRecord | null {
 
 export function clearCctpSession(): void {
   if (!isBrowserSession()) return;
-  sessionStorage.removeItem(VAULT_KEY);
+  safeSessionClear();
 }
 
 export function purgeCctpSessionIfTerminal(status: string): void {

@@ -10,6 +10,7 @@ interface HorizonBalanceLine {
   asset_type: string;
   asset_code?: string;
   asset_issuer?: string;
+  selling_liabilities?: string;
 }
 
 interface HorizonAccountResponse {
@@ -17,7 +18,9 @@ interface HorizonAccountResponse {
 }
 
 interface WalletBalanceState {
+  /** Total trustline/account balance as reported by Horizon. */
   balance: string | null;
+  /** Balance available to spend (excludes selling liabilities and, for native, fee reserve). */
   spendableBalance: string | null;
   loading: boolean;
   error: Error | null;
@@ -25,29 +28,57 @@ interface WalletBalanceState {
 }
 
 const REFETCH_DEBOUNCE_MS = 1_500;
+const STROOPS_PER_UNIT = 10_000_000n;
+
+function toStroops(value: string): bigint {
+  const trimmed = value.trim();
+  if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return 0n;
+  const negative = trimmed.startsWith('-');
+  const unsigned = negative ? trimmed.slice(1) : trimmed;
+  const [wholePart, fractionPart = ''] = unsigned.split('.');
+  const fraction = (fractionPart + '0000000').slice(0, 7);
+  const stroops = BigInt(wholePart || '0') * STROOPS_PER_UNIT + BigInt(fraction);
+  return negative ? -stroops : stroops;
+}
+
+function fromStroops(stroops: bigint): string {
+  const sign = stroops < 0n ? '-' : '';
+  const abs = stroops < 0n ? -stroops : stroops;
+  const whole = abs / STROOPS_PER_UNIT;
+  const fraction = (abs % STROOPS_PER_UNIT).toString().padStart(7, '0');
+  return `${sign}${whole.toString()}.${fraction}`;
+}
+
+function clampToZero(value: bigint): bigint {
+  return value < 0n ? 0n : value;
+}
 
 function findAssetBalance(
   balances: HorizonBalanceLine[],
   asset: string,
-): string {
+): HorizonBalanceLine | null {
   if (asset === 'native') {
-    return balances.find((line) => line.asset_type === 'native')?.balance ?? '0';
+    return balances.find((line) => line.asset_type === 'native') ?? null;
   }
 
   const [code, issuer] = asset.split(':');
-  if (!code || !issuer) return '0';
+  if (!code || !issuer) return null;
 
   return (
     balances.find(
       (line) => line.asset_code === code && line.asset_issuer === issuer,
-    )?.balance ?? '0'
+    ) ?? null
   );
 }
 
-function formatSpendableNativeBalance(balance: string): string {
-  const value = Number.parseFloat(balance);
-  if (!Number.isFinite(value)) return '0';
-  return Math.max(0, value - XLM_FEE_RESERVE).toFixed(7);
+function formatSpendableNativeBalance(balance: string, sellingLiabilities = '0'): string {
+  const spendable = toStroops(balance) - toStroops(sellingLiabilities) - toStroops(String(XLM_FEE_RESERVE));
+  return fromStroops(clampToZero(spendable));
+}
+
+function formatSpendableIssuedBalance(balance: string, sellingLiabilities = '0'): string {
+  const spendable = toStroops(balance) - toStroops(sellingLiabilities);
+  return fromStroops(clampToZero(spendable));
 }
 
 export function useWalletBalance({
@@ -109,11 +140,15 @@ export function useWalletBalance({
       })
       .then((account) => {
         if (controller.signal.aborted) return;
-        const balance = findAssetBalance(account.balances ?? [], asset);
+        const line = findAssetBalance(account.balances ?? [], asset);
+        const balance = line?.balance ?? '0';
+        const sellingLiabilities = line?.selling_liabilities ?? '0';
         setState({
           balance,
           spendableBalance:
-            asset === 'native' ? formatSpendableNativeBalance(balance) : balance,
+            asset === 'native'
+              ? formatSpendableNativeBalance(balance, sellingLiabilities)
+              : formatSpendableIssuedBalance(balance, sellingLiabilities),
           loading: false,
           error: null,
         });

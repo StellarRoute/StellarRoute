@@ -182,8 +182,16 @@ pub struct Proposal {
     pub approvals: Vec<Address>,
     pub created_at: u64,
     pub expires_at: u64,
-    /// True after the proposal has been executed or cancelled.
+    /// True after the proposal has been executed.
     pub executed: bool,
+    /// True after the proposal has been cancelled.
+    ///
+    /// Migration note: proposals persisted before this field existed are
+    /// decoded with `cancelled = false`; any legacy proposal that was
+    /// cancelled under the old behavior (where `cancel` set `executed = true`)
+    /// will therefore appear as executed rather than cancelled. New
+    /// cancellations set `cancelled = true` and leave `executed = false`.
+    pub cancelled: bool,
 }
 
 // ─── Contract Version + Upgrade ──────────────────────────────────────────────

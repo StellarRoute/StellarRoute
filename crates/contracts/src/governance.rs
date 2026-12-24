@@ -50,6 +50,21 @@ fn has_approved(p: &Proposal, addr: &Address) -> bool {
     false
 }
 
+/// Count approvals on `p` whose address is still in the current signer set.
+///
+/// Approvals from signers removed after the proposal was created must not
+/// count toward the threshold at execute time.
+fn count_valid_approvals(config: &GovernanceConfig, p: &Proposal) -> u32 {
+    let mut count: u32 = 0;
+    for i in 0..p.approvals.len() {
+        let approver = p.approvals.get(i).unwrap();
+        if is_signer(config, &approver) {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Execute the privileged action encoded in a proposal.
 fn dispatch_action(e: &Env, action: ProposalAction) -> Result<(), ContractError> {
     match action {
@@ -116,11 +131,23 @@ fn dispatch_action(e: &Env, action: ProposalAction) -> Result<(), ContractError>
             if config.signers.len() >= MAX_SIGNERS {
                 return Err(ContractError::SignerLimitReached);
             }
+            // Reject the contract itself as a signer.
+            if new_signer == e.current_contract_address() {
+                return Err(ContractError::InvalidRecipient);
+            }
+            // Reject duplicate signers.
+            if is_signer(&config, &new_signer) {
+                return Err(ContractError::InvalidAmount);
+            }
             config.signers.push_back(new_signer);
             storage::set_governance(e, &config);
         }
         ProposalAction::RemoveSigner(signer) => {
             let mut config = storage::get_governance(e);
+            // Reject removal of an address that is not a signer.
+            if !is_signer(&config, &signer) {
+                return Err(ContractError::Unauthorized);
+            }
             // Prevent dropping below threshold.
             if config.signers.len() <= config.threshold {
                 return Err(ContractError::ThresholdNotMet);
@@ -249,6 +276,7 @@ pub fn propose(e: &Env, signer: Address, action: ProposalAction) -> Result<u64, 
         created_at: now,
         expires_at: now.saturating_add(config.proposal_ttl),
         executed: false,
+        cancelled: false,
     };
     storage::save_proposal(e, &proposal);
 
@@ -277,6 +305,11 @@ pub fn approve(e: &Env, signer: Address, proposal_id: u64) -> Result<(), Contrac
     if proposal.executed {
         return Err(ContractError::ProposalAlreadyExecuted);
     }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
     if e.ledger().sequence() as u64 > proposal.expires_at {
         return Err(ContractError::ProposalExpired);
     }
@@ -285,7 +318,8 @@ pub fn approve(e: &Env, signer: Address, proposal_id: u64) -> Result<(), Contrac
     }
 
     proposal.approvals.push_back(signer.clone());
-    let approval_count = proposal.approvals.len();
+    // Only approvals from addresses that are still signers count (SC-01).
+    let approval_count = count_valid_approvals(&config, &proposal);
     storage::save_proposal(e, &proposal);
 
     events::proposal_approved(e, proposal_id, signer, approval_count);
@@ -307,10 +341,17 @@ pub fn execute_proposal(e: &Env, proposal_id: u64) -> Result<(), ContractError> 
     if proposal.executed {
         return Err(ContractError::ProposalAlreadyExecuted);
     }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
     if e.ledger().sequence() as u64 > proposal.expires_at {
         return Err(ContractError::ProposalExpired);
     }
-    if proposal.approvals.len() < config.threshold {
+    // Recount against the current signer set: approvals from signers removed
+    // after the proposal was created do not count (SC-01).
+    if count_valid_approvals(&config, &proposal) < config.threshold {
         return Err(ContractError::ThresholdNotMet);
     }
 
@@ -339,13 +380,19 @@ pub fn cancel(e: &Env, signer: Address, proposal_id: u64) -> Result<(), Contract
     if proposal.executed {
         return Err(ContractError::ProposalAlreadyExecuted);
     }
+    if proposal.cancelled {
+        // Soroban caps contract errors at 50 variants, so a cancelled
+        // proposal reports the existing "already finalised" error.
+        return Err(ContractError::ProposalAlreadyExecuted);
+    }
 
     // Allow: original proposer OR any authorized signer.
     if proposal.proposer != signer && !is_signer(&config, &signer) {
         return Err(ContractError::Unauthorized);
     }
 
-    proposal.executed = true; // Mark done so it cannot be executed later.
+    // Cancelled is tracked separately from executed (SC-02).
+    proposal.cancelled = true;
     storage::save_proposal(e, &proposal);
 
     events::proposal_cancelled(e, proposal_id, signer);

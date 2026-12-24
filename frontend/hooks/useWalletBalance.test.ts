@@ -123,6 +123,87 @@ describe('useWalletBalance', () => {
     expect(result.current.spendableBalance).toBe('250.1234567');
   });
 
+  it('subtracts selling liabilities from issued-asset spendable balance (keeps total)', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '100.0000000',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+        selling_liabilities: '12.3456789',
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'testnet',
+      })
+    );
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.balance).toBe('100.0000000');
+    expect(result.current.spendableBalance).toBe('87.6543211');
+  });
+
+  it('clamps issued-asset spendable balance at zero when fully reserved', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '5.0000000',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+        selling_liabilities: '5.0000000',
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'testnet',
+      })
+    );
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.balance).toBe('5.0000000');
+    expect(result.current.spendableBalance).toBe('0.0000000');
+  });
+
+  it('handles smallest supported unit for issued assets', async () => {
+    const issuer = 'GATEMHCCKCY67ZUCKTROYN24ZYT5GK4EQZ65JJLDHKHRUZI3EUEKMTCH';
+    global.fetch = mockHorizonAccount([
+      {
+        balance: '0.0000002',
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USDC',
+        asset_issuer: issuer,
+        selling_liabilities: '0.0000001',
+      },
+    ]) as typeof fetch;
+
+    const { result } = renderHook(() =>
+      useWalletBalance({
+        address: TEST_ADDRESS,
+        asset: `USDC:${issuer}`,
+        isConnected: true,
+        network: 'testnet',
+      })
+    );
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.balance).toBe('0.0000002');
+    expect(result.current.spendableBalance).toBe('0.0000001');
+  });
+
   it('returns zero when asset is not held', async () => {
     global.fetch = mockHorizonAccount([
       { balance: '10.0000000', asset_type: 'native' },

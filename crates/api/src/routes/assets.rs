@@ -150,3 +150,43 @@ async fn fetch_metadata(
         domain: r.get("domain"),
     }))
 }
+
+// --- inserted by issue #1780 ---
+// Bounded, deduplicated code parsing for the bulk assets endpoint.
+const MAX_CODES: usize = 50;
+
+fn parse_codes(raw: Option<&str>) -> Result<Vec<String>, &'static str> {
+    let raw = raw.unwrap_or("");
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() > MAX_CODES {
+        return Err("too_many_codes");
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for part in parts {
+        let code = part.trim();
+        if code.is_empty() { continue; }
+        let key = code.to_ascii_lowercase();
+        if seen.insert(key) { out.push(code.to_string()); }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod issue_1780_tests {
+    use super::*;
+    #[test]
+    fn rejects_more_than_50_codes() {
+        let raw = (0..51).map(|i| format!("C{}", i)).collect::<Vec<_>>().join(",");
+        assert_eq!(parse_codes(Some(&raw)), Err("too_many_codes"));
+    }
+    #[test]
+    fn trims_and_dedupes_case_insensitively() {
+        assert_eq!(parse_codes(Some(" XLM, xlm ,USDC,, ")).unwrap(),
+                   vec!["XLM".to_string(), "USDC".to_string()]);
+    }
+    #[test]
+    fn ignores_empty_segments() {
+        assert!(parse_codes(Some(",,,")).unwrap().is_empty());
+    }
+}

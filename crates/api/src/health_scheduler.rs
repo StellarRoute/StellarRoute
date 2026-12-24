@@ -365,8 +365,18 @@ impl HealthScheduler {
             let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
 
             // Parse numeric(38,18) → i128 e7.
-            let r_selling: i128 = numeric_to_e7(&reserve_selling);
-            let r_buying: i128 = numeric_to_e7(&reserve_buying);
+            let (Some(r_selling), Some(r_buying)) = (
+                numeric_to_e7(&reserve_selling),
+                numeric_to_e7(&reserve_buying),
+            ) else {
+                warn!(
+                    pool_address = %pool_address,
+                    reserve_selling = %reserve_selling,
+                    reserve_buying = %reserve_buying,
+                    "Skipping AMM pool with invalid reserve amount",
+                );
+                continue;
+            };
 
             // Approximate TVL in e7: reserve_selling + reserve_buying in a
             // common numeraire is hard without a price feed; use product as
@@ -408,18 +418,62 @@ impl HealthScheduler {
 }
 
 /// Parse a `numeric(38,18)` PG text value into an i128 scaled by 10^7.
-/// Drops sub‑e7 precision.
-fn numeric_to_e7(val: &str) -> i128 {
-    if let Some(dot) = val.find('.') {
-        let int_part = &val[..dot];
-        let frac_part = &val[dot + 1..];
-        let int_val: i128 = int_part.parse().unwrap_or(0);
-        let digits = &frac_part[..frac_part.len().min(7)];
-        let frac_str = format!("{:0<7}", digits);
-        let frac_val: i128 = frac_str[..7].parse().unwrap_or(0);
-        int_val * 10_000_000 + frac_val
+/// Drops sub-e7 precision.
+fn numeric_to_e7(val: &str) -> Option<i128> {
+    let (negative, unsigned) = match val.strip_prefix('-') {
+        Some(unsigned) => (true, unsigned),
+        None => (false, val),
+    };
+    if unsigned.is_empty() {
+        return None;
+    }
+
+    let mut parts = unsigned.split('.');
+    let int_part = parts.next()?;
+    let frac_part = parts.next();
+    if parts.next().is_some()
+        || int_part.is_empty()
+        || !int_part.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let int_val = int_part.parse::<i128>().ok()?;
+    let scaled_int = int_val.checked_mul(10_000_000)?;
+    let frac_val = match frac_part {
+        Some(frac) if !frac.is_empty() && frac.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let digits = &frac[..frac.len().min(7)];
+            let padded = format!("{digits:0<7}");
+            padded.parse::<i128>().ok()?
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+    let magnitude = scaled_int.checked_add(frac_val)?;
+
+    if negative {
+        magnitude.checked_neg()
     } else {
-        val.parse::<i128>().unwrap_or(0) * 10_000_000
+        Some(magnitude)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numeric_to_e7;
+
+    #[test]
+    fn numeric_to_e7_preserves_sign_and_truncates_fractional_precision() {
+        assert_eq!(numeric_to_e7("1.5"), Some(15_000_000));
+        assert_eq!(numeric_to_e7("-0.5"), Some(-5_000_000));
+        assert_eq!(numeric_to_e7("-12.0000001"), Some(-120_000_001));
+        assert_eq!(numeric_to_e7("0"), Some(0));
+        assert_eq!(numeric_to_e7("1.123456789"), Some(11_234_567));
+    }
+
+    #[test]
+    fn numeric_to_e7_rejects_invalid_values() {
+        assert_eq!(numeric_to_e7("abc"), None);
     }
 }
 

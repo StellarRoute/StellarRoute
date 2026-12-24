@@ -18,12 +18,48 @@ export function sanitizeCardNickname(nickname: string): string {
     .join('');
 }
 
+function safeStorageRead(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    // localStorage can throw (quota/security errors, disabled storage in
+    // privacy modes). Treat as "no stored nickname" so display falls back to
+    // the default name instead of crashing the card UI.
+    return null;
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Best-effort cleanup; a storage failure must not break nickname flows.
+  }
+}
+
+function safeStorageWrite(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Best-effort persistence; the caller still returns the sanitized value.
+  }
+}
+
+function cardNicknameStorageKeyOrNull(stellarAddress: string): string | null {
+  try {
+    return cardNicknameStorageKey(stellarAddress);
+  } catch {
+    return null;
+  }
+}
+
 export function loadCardNickname(stellarAddress: string): string | null {
   if (typeof window === 'undefined') return null;
 
-  const stored = window.localStorage.getItem(
-    cardNicknameStorageKey(stellarAddress)
-  );
+  const key = cardNicknameStorageKeyOrNull(stellarAddress);
+  if (key === null) return null;
+
+  const stored = safeStorageRead(key);
   if (stored === null) return null;
 
   const nickname = sanitizeCardNickname(stored);
@@ -40,7 +76,7 @@ export function saveCardNickname(
 ): string {
   const key = cardNicknameStorageKey(stellarAddress);
   if (nickname.length === 0) {
-    if (typeof window !== 'undefined') window.localStorage.removeItem(key);
+    if (typeof window !== 'undefined') safeStorageRemove(key);
     return DEFAULT_CARD_NICKNAME;
   }
 
@@ -49,13 +85,13 @@ export function saveCardNickname(
     throw new TypeError('Card nicknames cannot contain only whitespace.');
   }
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem(key, sanitized);
+    safeStorageWrite(key, sanitized);
   }
   return sanitized;
 }
 
 export function resetCardNickname(stellarAddress: string): string {
   const key = cardNicknameStorageKey(stellarAddress);
-  if (typeof window !== 'undefined') window.localStorage.removeItem(key);
+  if (typeof window !== 'undefined') safeStorageRemove(key);
   return DEFAULT_CARD_NICKNAME;
 }

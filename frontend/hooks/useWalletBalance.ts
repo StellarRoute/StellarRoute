@@ -1,105 +1,84 @@
-import { useEffect, useState } from 'react';
+'use client';
 
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { WalletNetwork } from '@/lib/wallet/types';
+import { getHorizonUrl } from '@/lib/network-endpoints';
 import { XLM_FEE_RESERVE } from '@/lib/stellar-reserves';
 
-export interface UseWalletBalanceOptions {
-  address: string | null;
-  asset: string;
-  isConnected: boolean;
-  network: 'mainnet' | 'testnet';
-}
-
-export interface UseWalletBalanceResult {
-  balance: string | null;
-  spendableBalance: string | null;
-  loading: boolean;
-  error: Error | null;
-}
-
-interface HorizonBalance {
+interface HorizonBalanceLine {
   balance: string;
   asset_type: string;
   asset_code?: string;
   asset_issuer?: string;
+  selling_liabilities?: string;
 }
 
-interface BalanceState {
-  key: string;
+interface HorizonAccountResponse {
+  balances?: HorizonBalanceLine[];
+}
+
+interface WalletBalanceState {
+  /** Total trustline/account balance as reported by Horizon. */
   balance: string | null;
+  /** Balance available to spend (excludes selling liabilities and, for native, fee reserve). */
   spendableBalance: string | null;
   loading: boolean;
   error: Error | null;
+  refetch: () => void;
 }
 
-function getHorizonUrl(network: 'mainnet' | 'testnet'): string {
-  return network === 'mainnet'
-    ? 'https://horizon.stellar.org'
-    : 'https://horizon-testnet.stellar.org';
+const REFETCH_DEBOUNCE_MS = 1_500;
+const STROOPS_PER_UNIT = 10_000_000n;
+
+function toStroops(value: string): bigint {
+  const trimmed = value.trim();
+  if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return 0n;
+  const negative = trimmed.startsWith('-');
+  const unsigned = negative ? trimmed.slice(1) : trimmed;
+  const [wholePart, fractionPart = ''] = unsigned.split('.');
+  const fraction = (fractionPart + '0000000').slice(0, 7);
+  const stroops = BigInt(wholePart || '0') * STROOPS_PER_UNIT + BigInt(fraction);
+  return negative ? -stroops : stroops;
 }
 
-function getBalanceKey(
-  address: string | null,
+function fromStroops(stroops: bigint): string {
+  const sign = stroops < 0n ? '-' : '';
+  const abs = stroops < 0n ? -stroops : stroops;
+  const whole = abs / STROOPS_PER_UNIT;
+  const fraction = (abs % STROOPS_PER_UNIT).toString().padStart(7, '0');
+  return `${sign}${whole.toString()}.${fraction}`;
+}
+
+function clampToZero(value: bigint): bigint {
+  return value < 0n ? 0n : value;
+}
+
+function findAssetBalance(
+  balances: HorizonBalanceLine[],
   asset: string,
-  isConnected: boolean,
-  network: 'mainnet' | 'testnet'
-): string {
-  return `${isConnected ? 'connected' : 'disconnected'}|${address ?? ''}|${network}|${asset}`;
-}
-
-function parseAsset(asset: string): { code: string; issuer: string } | null {
-  const separatorIndex = asset.indexOf(':');
-  if (separatorIndex === -1) {
-    return null;
-  }
-
-  const code = asset.slice(0, separatorIndex);
-  const issuer = asset.slice(separatorIndex + 1);
-  if (!code || !issuer) {
-    return null;
-  }
-
-  return { code, issuer };
-}
-
-function findBalance(balances: HorizonBalance[], asset: string): string {
+): HorizonBalanceLine | null {
   if (asset === 'native') {
-    const native = balances.find((entry) => entry.asset_type === 'native');
-    return native?.balance ?? '0';
+    return balances.find((line) => line.asset_type === 'native') ?? null;
   }
 
-  const parsed = parseAsset(asset);
-  if (!parsed) {
-    return '0';
-  }
+  const [code, issuer] = asset.split(':');
+  if (!code || !issuer) return null;
 
-  const token = balances.find(
-    (entry) =>
-      entry.asset_code === parsed.code && entry.asset_issuer === parsed.issuer
+  return (
+    balances.find(
+      (line) => line.asset_code === code && line.asset_issuer === issuer,
+    ) ?? null
   );
-  return token?.balance ?? '0';
 }
 
-function computeSpendableBalance(balance: string, asset: string): string {
-  if (asset !== 'native') {
-    return balance;
-  }
-
-  const numericBalance = Number(balance);
-  if (!Number.isFinite(numericBalance)) {
-    return balance;
-  }
-
-  return Math.max(0, numericBalance - XLM_FEE_RESERVE).toFixed(7);
+function formatSpendableNativeBalance(balance: string, sellingLiabilities = '0'): string {
+  const spendable = toStroops(balance) - toStroops(sellingLiabilities) - toStroops(String(XLM_FEE_RESERVE));
+  return fromStroops(clampToZero(spendable));
 }
 
-function createEmptyState(key: string, loading: boolean): BalanceState {
-  return {
-    key,
-    balance: null,
-    spendableBalance: null,
-    loading,
-    error: null,
-  };
+function formatSpendableIssuedBalance(balance: string, sellingLiabilities = '0'): string {
+  const spendable = toStroops(balance) - toStroops(sellingLiabilities);
+  return fromStroops(clampToZero(spendable));
 }
 
 export function useWalletBalance({
@@ -107,104 +86,109 @@ export function useWalletBalance({
   asset,
   isConnected,
   network,
-}: UseWalletBalanceOptions): UseWalletBalanceResult {
-  const key = getBalanceKey(address, asset, isConnected, network);
-  const shouldFetch = isConnected && Boolean(address);
+}: {
+  address: string | null;
+  asset: string;
+  isConnected: boolean;
+  network: WalletNetwork | null;
+}): WalletBalanceState {
+  // State is tagged with the account/network/asset it was loaded for, so a
+  // switch never shows the previous selection's balance, even for one render.
+  const key = `${isConnected ? 'connected' : 'disconnected'}|${address ?? ''}|${network ?? ''}|${asset}`;
+  const [state, setState] = useState<Omit<WalletBalanceState, 'refetch'> & { key: string }>({
+    key,
+    balance: null,
+    spendableBalance: null,
+    loading: false,
+    error: null,
+  });
 
-  const [state, setState] = useState<BalanceState>(() =>
-    createEmptyState(key, shouldFetch)
-  );
+  const lastFetchAt = useRef(0);
+  const [fetchTick, setFetchTick] = useState(0);
+
+  const refetch = useCallback(() => {
+    const now = Date.now();
+    if (now - lastFetchAt.current < REFETCH_DEBOUNCE_MS) return;
+    setFetchTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
-    if (!shouldFetch || !address) {
-      setState(createEmptyState(key, false));
+    if (!isConnected || !address) {
+      setState({
+        key,
+        balance: null,
+        spendableBalance: null,
+        loading: false,
+        error: null,
+      });
       return;
     }
 
+    const horizonUrl = getHorizonUrl(network);
+
     const controller = new AbortController();
-    let active = true;
+    lastFetchAt.current = Date.now();
+    setState((previous) =>
+      previous.key === key
+        ? { ...previous, loading: true, error: null }
+        : { key, balance: null, spendableBalance: null, loading: true, error: null },
+    );
 
-    setState(createEmptyState(key, true));
-
-    const loadBalance = async () => {
-      try {
-        const response = await fetch(
-          `${getHorizonUrl(network)}/accounts/${encodeURIComponent(address)}`,
-          { signal: controller.signal }
-        );
-
-        if (!active) {
-          return;
-        }
-
+    fetch(`${horizonUrl}/accounts/${encodeURIComponent(address)}`, {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        // Unfunded accounts are normal on testnet — treat as zero balance.
         if (response.status === 404) {
-          const zeroBalance = '0';
-          setState({
-            key,
-            balance: zeroBalance,
-            spendableBalance: computeSpendableBalance(zeroBalance, asset),
-            loading: false,
-            error: null,
-          });
-          return;
+          return { balances: [] } as HorizonAccountResponse;
         }
-
         if (!response.ok) {
           throw new Error('Unable to load wallet balance.');
         }
-
-        const data = (await response.json()) as { balances?: HorizonBalance[] };
-        if (!active) {
-          return;
-        }
-
-        const balance = findBalance(data.balances ?? [], asset);
+        return (await response.json()) as HorizonAccountResponse;
+      })
+      .then((account) => {
+        if (controller.signal.aborted) return;
+        const line = findAssetBalance(account.balances ?? [], asset);
+        const balance = line?.balance ?? '0';
+        const sellingLiabilities = line?.selling_liabilities ?? '0';
         setState({
           key,
           balance,
-          spendableBalance: computeSpendableBalance(balance, asset),
+          spendableBalance:
+            asset === 'native'
+              ? formatSpendableNativeBalance(balance, sellingLiabilities)
+              : formatSpendableIssuedBalance(balance, sellingLiabilities),
           loading: false,
           error: null,
         });
-      } catch (error) {
-        if (!active || controller.signal.aborted) {
-          return;
-        }
-
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
         setState({
           key,
           balance: null,
           spendableBalance: null,
           loading: false,
-          error:
-            error instanceof Error
-              ? error
-              : new Error('Unable to load wallet balance.'),
+          error: error instanceof Error ? error : new Error(String(error)),
         });
-      }
-    };
+      });
 
-    void loadBalance();
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key is derived from these deps
+  }, [address, asset, isConnected, network, fetchTick]);
 
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [address, asset, isConnected, key, network, shouldFetch]);
-
-  if (state.key !== key) {
-    return {
-      balance: null,
-      spendableBalance: null,
-      loading: shouldFetch,
-      error: null,
-    };
-  }
-
-  return {
-    balance: state.balance,
-    spendableBalance: state.spendableBalance,
-    loading: state.loading,
-    error: state.error,
-  };
+  return useMemo(() => {
+    if (state.key !== key) {
+      return {
+        balance: null,
+        spendableBalance: null,
+        loading: isConnected && Boolean(address),
+        error: null,
+        refetch,
+      };
+    }
+    const { key: _key, ...visible } = state;
+    return { ...visible, refetch };
+  }, [state, key, isConnected, address, refetch]);
 }

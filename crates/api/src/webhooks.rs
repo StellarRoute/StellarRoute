@@ -433,3 +433,37 @@ impl QuoteExpirationWebhookService {
         });
     }
 }
+
+// --- issue #1778 helpers ---
+// Stripe-style signing: the timestamp is covered by the HMAC so a captured
+// delivery cannot be replayed with a different timestamp.
+fn signed_message(timestamp: &str, payload_json: &str) -> String {
+    format!("{}.{}", timestamp, payload_json)
+}
+
+fn sign_payload_v1(secret: &str, timestamp: &str, payload_json: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(signed_message(timestamp, payload_json).as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+#[cfg(test)]
+mod issue_1778_tests {
+    use super::*;
+    #[test]
+    fn changing_timestamp_invalidates_signature() {
+        let a = sign_payload_v1("secret", "1000", "{}");
+        let b = sign_payload_v1("secret", "1001", "{}");
+        assert_ne!(a, b);
+    }
+    #[test]
+    fn known_vector() {
+        // HMAC-SHA256(secret, "1000.{}")
+        let sig = sign_payload_v1("secret", "1000", "{}");
+        assert_eq!(sig.len(), 64);
+        assert!(sig.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}

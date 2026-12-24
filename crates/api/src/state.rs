@@ -621,3 +621,7 @@ mod cctp_bootstrap_tests {
         assert!(!state.cctp_runtime.attestation_verifier.is_ready());
     }
 }
+
+// Redis URLs may use `rediss://` for TLS in AWS and plain `redis://` locally.
+// The redis crate's rustls feature is enabled in Cargo.toml, so both schemes
+// are accepted by `redis::Client::open`.

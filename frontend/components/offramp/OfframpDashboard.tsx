@@ -86,6 +86,7 @@ export function OfframpDashboard({ prefill }: OfframpDashboardProps) {
 
   const canSubmit =
     Boolean(quote) &&
+    !quote?.belowDisplayMinimum &&
     Boolean(bankCode) &&
     isValidNigerianAccountNumber(accountNumber) &&
     accountName.trim().length >= 2 &&

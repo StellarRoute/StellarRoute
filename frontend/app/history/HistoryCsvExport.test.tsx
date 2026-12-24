@@ -109,6 +109,14 @@ describe('recordsToCsv', () => {
     const rows = recordsToCsv([]);
     expect(rows).toBe('id,txHash,timestamp,action,amount,asset');
   });
+
+  it('keeps unknown confirmation times as unknown instead of claiming now', () => {
+    const rows = recordsToCsv([
+      { id: 'e1', txHash: 'h1', timestamp: null, action: 'SWAP', amount: '10', asset: 'XLM → USDC' },
+    ]);
+    expect(rows).toContain(',unknown,');
+    expect(rows).not.toContain(new Date().toISOString().slice(0, 10));
+  });
 });
 
 describe('History CSV export (flag off)', () => {

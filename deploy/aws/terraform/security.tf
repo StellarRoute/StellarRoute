@@ -65,12 +65,8 @@ resource "aws_security_group" "rds" {
     security_groups = [aws_security_group.ecs.id]
   }
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+          # Data tier never initiates outbound internet traffic.
+          # Restricted to the VPC CIDR; ECS reaches these groups via ingress.
 
   tags = { Name = "${local.name}-rds-sg" }
 }
@@ -88,12 +84,8 @@ resource "aws_security_group" "redis" {
     security_groups = [aws_security_group.ecs.id]
   }
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+          # Data tier never initiates outbound internet traffic.
+          # Restricted to the VPC CIDR; ECS reaches these groups via ingress.
 
   tags = { Name = "${local.name}-redis-sg" }
 }

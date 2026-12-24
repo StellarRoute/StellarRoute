@@ -1839,6 +1839,56 @@ fn test_cancel_upgrade_clears_pending_state() {
 }
 
 #[test]
+fn test_get_version_at_records_genesis_and_upgrades_but_not_cancelled_upgrades() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+
+    let genesis = client
+        .get_version_at(&0)
+        .expect("genesis version is recorded");
+    assert_eq!(genesis.upgraded_at, 0);
+    assert_eq!(genesis.wasm_hash, client.get_version().wasm_hash);
+
+    let first_hash = BytesN::from_array(&env, &[0x51; 32]);
+    let first_proposal_seq = current_seq(&env);
+    client.propose_upgrade(&admin, &first_hash, &(first_proposal_seq + 100));
+    env.ledger().with_mut(|ledger| {
+        ledger.sequence_number =
+            (first_proposal_seq + crate::upgrade::MIN_DELAY_LEDGERS + 1) as u32;
+    });
+    client.execute_upgrade(&admin);
+
+    let first_upgrade_seq = current_seq(&env);
+    let first_upgrade = client
+        .get_version_at(&(first_upgrade_seq as u64))
+        .expect("executed upgrade is recorded");
+    assert_eq!(first_upgrade.wasm_hash, first_hash);
+    assert_eq!(
+        client.get_version_at(&((first_upgrade_seq - 1) as u64)),
+        None
+    );
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number = (first_upgrade_seq + 1) as u32);
+    assert_eq!(
+        client.get_version_at(&((first_upgrade_seq + 1) as u64)),
+        None
+    );
+    let second_hash = BytesN::from_array(&env, &[0x52; 32]);
+    client.propose_upgrade(&admin, &second_hash, &((first_upgrade_seq + 100) as u64));
+    client.cancel_upgrade(&admin);
+    assert_eq!(client.get_version_at(&(current_seq(&env) as u64)), None);
+    assert_eq!(client.get_version().wasm_hash, first_hash);
+    assert_eq!(
+        client
+            .get_version_at(&(first_upgrade_seq as u64))
+            .unwrap()
+            .wasm_hash,
+        first_hash
+    );
+}
+
+#[test]
 fn test_unauthorized_propose_upgrade_single_admin_rejected() {
     let env = setup_env();
     let (_admin, _fee_to, client) = deploy_router(&env);
@@ -2797,32 +2847,68 @@ fn make_mev_config_for_commit_tests() -> crate::types::MevConfig {
         rate_limit_window_ledgers: 100,
         rate_limit_max_swaps: 5,
         commitment_required_above: 100_000,
+        min_reveal_delay_ledgers: 2,
     }
 }
 
-fn compute_test_commitment_hash(
-    env: &Env,
-    amount_in: i128,
-    min_amount_out: i128,
-    deadline: u64,
-    salt: &BytesN<32>,
-) -> BytesN<32> {
-    let mut payload = soroban_sdk::Bytes::new(env);
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &amount_in.to_be_bytes(),
-    ));
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &min_amount_out.to_be_bytes(),
-    ));
-    payload.append(&soroban_sdk::Bytes::from_slice(
-        env,
-        &deadline.to_be_bytes(),
-    ));
-    let salt_bytes: soroban_sdk::Bytes = salt.clone().into();
-    payload.append(&salt_bytes);
-    env.crypto().sha256(&payload).into()
+#[test]
+fn test_reclaim_commitment_rejects_early_non_owner_and_repeat_calls() {
+    let env = setup_env();
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 100);
+    let (_, _, client) = deploy_router(&env);
+    client.configure_mev(&make_mev_config_for_commit_tests());
+
+    let sender = Address::generate(&env);
+    let other = Address::generate(&env);
+    let hash = BytesN::from_array(&env, &[0xD1; 32]);
+    client.commit_swap(&sender, &hash, &Asset::Native, &100_000);
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 200);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::ExecutionTooEarly))
+    );
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 201);
+    assert_eq!(
+        client.try_reclaim_commitment(&other, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+    assert_eq!(client.reclaim_commitment(&sender, &hash), 100_000);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+}
+
+#[test]
+fn test_reclaim_commitment_after_reveal_returns_commitment_not_found() {
+    let env = setup_env();
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 100);
+    let (_, _, client) = deploy_router(&env);
+    client.configure_mev(&make_mev_config_for_commit_tests());
+
+    let pool = deploy_mock_pool(&env);
+    client.register_pool(&pool);
+    let sender = Address::generate(&env);
+    let amount_in = 150_000;
+    let params = swap_params_for(
+        &env,
+        make_route(&env, &pool, 1),
+        amount_in,
+        0,
+        current_seq(&env) + 100,
+    );
+    let salt = BytesN::from_array(&env, &[0xD2; 32]);
+    let hash = client.compute_commitment_hash(&sender, &params, &salt);
+    client.commit_swap(&sender, &hash, &Asset::Native, &amount_in);
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 102);
+    client.reveal_and_execute(&sender, &params, &salt);
+    assert_eq!(
+        client.try_reclaim_commitment(&sender, &hash),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
 }
 
 #[test]
@@ -2841,30 +2927,6 @@ fn test_commit_swap_second_address_same_hash_cannot_block_original_sender() {
     let min_out: i128 = 0;
     let deadline = current_seq(&env) + 200;
     let salt = BytesN::from_array(&env, &[0xAB; 32]);
-    let commitment_hash = compute_test_commitment_hash(&env, amount_in, min_out, deadline, &salt);
-
-    // Alice submits her commitment.
-    client.commit_swap(&alice, &commitment_hash, &amount_in);
-
-    // Attacker observes Alice's commitment_hash on-ledger and submits the exact
-    // same hash with a dust deposit_amount from their own address.
-    client.commit_swap(&attacker, &commitment_hash, &1);
-
-    // A bystander who never committed cannot reveal Alice's commitment.
-    let bystander_params = swap_params_for(
-        &env,
-        make_route(&env, &pool, 1),
-        amount_in,
-        min_out,
-        deadline,
-    );
-    assert_eq!(
-        client.try_reveal_and_execute(&bystander, &bystander_params, &salt),
-        Err(Ok(ContractError::CommitmentNotFound))
-    );
-
-    // Alice's commitment remains intact under (alice, commitment_hash) and
-    // reveals + executes cleanly without InvalidReveal griefing.
     let alice_params = swap_params_for(
         &env,
         make_route(&env, &pool, 1),
@@ -2872,6 +2934,23 @@ fn test_commit_swap_second_address_same_hash_cannot_block_original_sender() {
         min_out,
         deadline,
     );
+    let commitment_hash = client.compute_commitment_hash(&alice, &alice_params, &salt);
+
+    // Alice submits her commitment.
+    client.commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in);
+
+    // Attacker observes Alice's commitment_hash on-ledger and submits the exact
+    // same hash with a dust deposit_amount from their own address.
+    client.commit_swap(&attacker, &commitment_hash, &Asset::Native, &1);
+
+    // A bystander who never committed cannot reveal Alice's commitment.
+    assert_eq!(
+        client.try_reveal_and_execute(&bystander, &alice_params, &salt),
+        Err(Ok(ContractError::CommitmentNotFound))
+    );
+
+    // Alice's commitment remains intact under (alice, commitment_hash) and
+    // reveals + executes cleanly without InvalidReveal griefing.
     let result = client.reveal_and_execute(&alice, &alice_params, &salt);
     assert_eq!(result.amount_in, amount_in);
     assert!(result.amount_out > 0);
@@ -2898,25 +2977,6 @@ fn test_commit_swap_recommit_unexpired_fails_with_commitment_already_exists() {
     let min_out: i128 = 0;
     let deadline: u64 = 1_000;
     let salt = BytesN::from_array(&env, &[0xCD; 32]);
-    let commitment_hash = compute_test_commitment_hash(&env, amount_in, min_out, deadline, &salt);
-
-    client.commit_swap(&alice, &commitment_hash, &amount_in);
-
-    // Re-committing at the same ledger fails with CommitmentAlreadyExists.
-    assert_eq!(
-        client.try_commit_swap(&alice, &commitment_hash, &amount_in),
-        Err(Ok(ContractError::CommitmentAlreadyExists))
-    );
-
-    // Re-committing right at the expiry boundary (sequence == expires_at == 600)
-    // is still unexpired and must also fail with CommitmentAlreadyExists.
-    env.ledger().with_mut(|li| li.sequence_number = 600);
-    assert_eq!(
-        client.try_commit_swap(&alice, &commitment_hash, &amount_in),
-        Err(Ok(ContractError::CommitmentAlreadyExists))
-    );
-
-    // Alice can still reveal at the boundary ledger (600 <= expires_at).
     let params = swap_params_for(
         &env,
         make_route(&env, &pool, 1),
@@ -2924,12 +2984,31 @@ fn test_commit_swap_recommit_unexpired_fails_with_commitment_already_exists() {
         min_out,
         deadline,
     );
+    let commitment_hash = client.compute_commitment_hash(&alice, &params, &salt);
+
+    client.commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in);
+
+    // Re-committing at the same ledger fails with CommitmentAlreadyExists.
+    assert_eq!(
+        client.try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in),
+        Err(Ok(ContractError::CommitmentAlreadyExists))
+    );
+
+    // Re-committing right at the expiry boundary (sequence == expires_at == 600)
+    // is still unexpired and must also fail with CommitmentAlreadyExists.
+    env.ledger().with_mut(|li| li.sequence_number = 600);
+    assert_eq!(
+        client.try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in),
+        Err(Ok(ContractError::CommitmentAlreadyExists))
+    );
+
+    // Alice can still reveal at the boundary ledger (600 <= expires_at).
     let result = client.reveal_and_execute(&alice, &params, &salt);
     assert_eq!(result.amount_in, amount_in);
 
     // Once consumed, Alice can commit the same hash again if desired.
     assert!(client
-        .try_commit_swap(&alice, &commitment_hash, &amount_in)
+        .try_commit_swap(&alice, &commitment_hash, &Asset::Native, &amount_in)
         .is_ok());
 }
 
@@ -2943,11 +3022,13 @@ fn test_commit_swap_allows_recommit_after_expiry_and_preserves_error_codes() {
 
     let alice = Address::generate(&env);
     let hash = BytesN::from_array(&env, &[0xEF; 32]);
-    client.commit_swap(&alice, &hash, &100_000);
+    client.commit_swap(&alice, &hash, &Asset::Native, &100_000);
 
     // Advance past expiry (201 > 200) and verify re-commit succeeds.
     env.ledger().with_mut(|li| li.sequence_number = 201);
-    assert!(client.try_commit_swap(&alice, &hash, &100_000).is_ok());
+    assert!(client
+        .try_commit_swap(&alice, &hash, &Asset::Native, &100_000)
+        .is_ok());
 
     // Verify existing error numbers remain completely unchanged and new variant is appended.
     assert_eq!(ContractError::NotInitialized as u32, 1);

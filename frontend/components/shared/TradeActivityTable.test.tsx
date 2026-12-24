@@ -66,12 +66,13 @@ describe('TradeActivityTable component', () => {
     });
   });
 
-  it('should render table rows from live swap activity', async () => {
+  it('should render table rows from live swap activity using tx_hash (not paging token)', async () => {
     getSwapActivity.mockResolvedValue({
       swaps: [
         {
-          event_id: '1',
-          paging_token: '123456789012345',
+          event_id: 'evt-1',
+          paging_token: 'cursor-999',
+          tx_hash: 'abc123def456ghi789jkl',
           ledger_closed_at: '2026-01-01T00:00:00Z',
           sender: 'GTESTADDRESS',
           amount_in: '100',
@@ -87,6 +88,35 @@ describe('TradeActivityTable component', () => {
       expect(screen.getAllByTestId('trade-row').length).toBe(1);
     });
     expect(screen.getByText('SWAP')).toBeDefined();
+    const link = screen.getByRole('link');
+    expect(link.getAttribute('href')).toContain('abc123def456ghi789jkl');
+    expect(link.getAttribute('href')).not.toContain('cursor-999');
+    expect(link.textContent).toContain('abc123de'); // truncated tx hash
+  });
+
+  it('renders unavailable when historical record has no tx_hash but still shows row', async () => {
+    getSwapActivity.mockResolvedValue({
+      swaps: [
+        {
+          event_id: 'evt-old',
+          paging_token: 'cursor-old',
+          tx_hash: null,
+          ledger_closed_at: '2026-01-01T00:00:00Z',
+          sender: 'GTESTADDRESS',
+          amount_in: '5',
+          source_asset: 'XLM',
+          destination_asset: 'USDC',
+        },
+      ],
+    });
+
+    render(<TradeActivityTable address="GTESTADDRESS" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('trade-row').length).toBe(1);
+    });
+    expect(screen.getByText('Unavailable')).toBeDefined();
+    expect(screen.queryByRole('link')).toBeNull();
   });
 
   it('should render filter controls when transaction_history flag is enabled', () => {

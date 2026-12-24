@@ -369,3 +369,38 @@ mod issue_1777_tests {
         assert!(validate_webhook_url("https://api.example.com/hook").is_ok());
     }
 }
+
+// --- issue #1779 helpers ---
+const MIN_SECRET_BYTES: usize = 32;
+
+fn validate_signing_secret(secret: &str) -> Result<(), &'static str> {
+    if secret.as_bytes().len() < MIN_SECRET_BYTES {
+        return Err("signing_secret_too_short");
+    }
+    Ok(())
+}
+
+fn generate_signing_secret() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+}
+
+#[cfg(test)]
+mod issue_1779_tests {
+    use super::*;
+    #[test]
+    fn rejects_short_secrets() {
+        assert_eq!(validate_signing_secret("x"), Err("signing_secret_too_short"));
+        assert_eq!(validate_signing_secret(&"a".repeat(31)), Err("signing_secret_too_short"));
+    }
+    #[test]
+    fn accepts_32_byte_secret() {
+        assert!(validate_signing_secret(&"a".repeat(32)).is_ok());
+    }
+    #[test]
+    fn generated_secret_is_long_enough() {
+        assert!(generate_signing_secret().len() >= 43);
+    }
+}

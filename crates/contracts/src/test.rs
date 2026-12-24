@@ -3043,3 +3043,264 @@ fn test_commit_swap_allows_recommit_after_expiry_and_preserves_error_codes() {
     assert_eq!(ContractError::InvalidFeeConfig as u32, 100);
     assert_eq!(ContractError::CommitmentAlreadyExists as u32, 101);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ── Guardian pause, admin gating, resource estimates, cancel (#1805–#1808) ───
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// 2-of-3 multisig router with a configured guardian.
+/// Returns (signer1, signer2, signer3, admin, guardian, client).
+fn deploy_multisig_router_with_guardian(
+    env: &Env,
+) -> (Address, Address, Address, Address, Address, StellarRouteClient<'_>) {
+    let (admin, _fee_to, client) = deploy_router(env);
+    let s1 = Address::generate(env);
+    let s2 = Address::generate(env);
+    let s3 = Address::generate(env);
+    let guardian = Address::generate(env);
+
+    let mut signers = Vec::new(env);
+    signers.push_back(s1.clone());
+    signers.push_back(s2.clone());
+    signers.push_back(s3.clone());
+
+    client.migrate_to_multisig(&admin, &signers, &2_u32, &10_000_u64, &Some(guardian.clone()));
+    (s1, s2, s3, admin, guardian, client)
+}
+
+// ── #1805 guardian_pause authorization ───────────────────────────────────────
+
+#[test]
+fn test_guardian_pause_by_guardian_pauses_router() {
+    let env = setup_env();
+    let (_s1, _s2, _s3, _admin, guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    assert!(!client.is_paused());
+    client.guardian_pause(&guardian);
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_rejects_non_guardian() {
+    let env = setup_env();
+    let (s1, _s2, _s3, _admin, _guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    let outsider = Address::generate(&env);
+    assert_eq!(
+        client.try_guardian_pause(&outsider),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    // Being a governance signer does not make you the guardian.
+    assert_eq!(
+        client.try_guardian_pause(&s1),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_rejects_when_no_guardian_configured() {
+    let env = setup_env();
+    let (s1, _s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    assert_eq!(
+        client.try_guardian_pause(&s1),
+        Err(Ok(ContractError::Unauthorized))
+    );
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_guardian_pause_unpause_still_requires_governance() {
+    let env = setup_env();
+    let (s1, s2, _s3, admin, guardian, client) = deploy_multisig_router_with_guardian(&env);
+
+    client.guardian_pause(&guardian);
+    assert!(client.is_paused());
+
+    // Neither the old admin nor the guardian can unpause directly in multisig mode.
+    assert_eq!(client.try_unpause(&admin), Err(Ok(ContractError::UseGovernance)));
+    assert_eq!(client.try_unpause(&guardian), Err(Ok(ContractError::UseGovernance)));
+    assert!(client.is_paused());
+
+    // A 2-of-3 Unpause proposal does.
+    let id = client.propose(&s1, &ProposalAction::Unpause);
+    assert!(client.is_paused());
+    client.approve_proposal(&s2, &id);
+    assert!(!client.is_paused());
+}
+
+// ── #1806 set_whitelist / update_known_price admin gating ────────────────────
+
+#[test]
+fn test_set_whitelist_admin_succeeds_and_is_recorded() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+    let trader = Address::generate(&env);
+
+    client.set_whitelist(&trader, &true);
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, admin);
+    assert!(env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+
+    client.set_whitelist(&trader, &false);
+    assert!(!env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+}
+
+#[test]
+fn test_set_whitelist_without_admin_auth_fails() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let trader = Address::generate(&env);
+
+    env.set_auths(&[]);
+    assert!(client.try_set_whitelist(&trader, &true).is_err());
+    assert!(!env.as_contract(&client.address, || crate::storage::is_whitelisted(&env, &trader)));
+}
+
+#[test]
+fn test_update_known_price_admin_succeeds_and_is_recorded() {
+    let env = setup_env();
+    let (admin, _fee_to, client) = deploy_router(&env);
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    client.update_known_price(&token_a, &token_b, &1_234_567);
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, admin);
+    let stored = env.as_contract(&client.address, || {
+        crate::storage::get_latest_known_price(&env, &token_a, &token_b)
+    });
+    assert_eq!(stored, Some(1_234_567));
+}
+
+#[test]
+fn test_update_known_price_without_admin_auth_fails() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    env.set_auths(&[]);
+    assert!(client.try_update_known_price(&token_a, &token_b, &1).is_err());
+    let stored = env.as_contract(&client.address, || {
+        crate::storage::get_latest_known_price(&env, &token_a, &token_b)
+    });
+    assert_eq!(stored, None);
+}
+
+#[test]
+fn test_admin_gated_setters_do_not_alter_mev_config() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let config = make_mev_config_for_commit_tests();
+    client.configure_mev(&config);
+
+    client.set_whitelist(&Address::generate(&env), &true);
+    client.update_known_price(&Address::generate(&env), &Address::generate(&env), &42);
+    assert_eq!(client.get_mev_config(), config);
+}
+
+// ── #1807 estimate_resources across 1–4 hops ─────────────────────────────────
+
+#[test]
+fn test_estimate_resources_grows_with_hop_count() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let pool = deploy_mock_pool(&env);
+
+    let mut prev_cpu = 0u64;
+    let mut prev_reads = 0u32;
+    for hops in 1..=4u32 {
+        let est = client.estimate_resources(&1_000, &make_route(&env, &pool, hops));
+        assert!(est.estimated_cpu > prev_cpu, "cpu must grow at {hops} hops");
+        assert!(est.storage_reads > prev_reads, "reads must grow at {hops} hops");
+        assert_eq!(est.storage_reads, hops + 2);
+        assert_eq!(est.storage_writes, 1);
+        assert_eq!(est.events, 1);
+        assert!(est.will_succeed);
+        prev_cpu = est.estimated_cpu;
+        prev_reads = est.storage_reads;
+    }
+}
+
+#[test]
+fn test_estimate_resources_rejects_empty_and_over_long_routes() {
+    let env = setup_env();
+    let (_admin, _fee_to, client) = deploy_router(&env);
+    let pool = deploy_mock_pool(&env);
+
+    assert_eq!(
+        client.try_estimate_resources(&1_000, &make_route(&env, &pool, 0)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+    assert_eq!(
+        client.try_estimate_resources(&1_000, &make_route(&env, &pool, 5)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+    assert_eq!(
+        client.try_estimate_resources(&0, &make_route(&env, &pool, 1)),
+        Err(Ok(ContractError::InvalidRoute))
+    );
+}
+
+// ── #1808 cancel_proposal entrypoint permissions ─────────────────────────────
+
+#[test]
+fn test_cancel_proposal_by_proposer() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.cancel_proposal(&s1, &id);
+
+    // A cancelled proposal can no longer be approved into execution.
+    assert!(client.try_approve_proposal(&s2, &id).is_err());
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_by_other_signer() {
+    let env = setup_env();
+    let (s1, s2, s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.cancel_proposal(&s2, &id);
+
+    assert!(client.try_approve_proposal(&s3, &id).is_err());
+    assert!(!client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_rejects_non_signer() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    let outsider = Address::generate(&env);
+    assert_eq!(
+        client.try_cancel_proposal(&outsider, &id),
+        Err(Ok(ContractError::Unauthorized))
+    );
+
+    // The proposal is still live and executes normally.
+    client.approve_proposal(&s2, &id);
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_cancel_proposal_rejects_executed_proposal() {
+    let env = setup_env();
+    let (s1, s2, _s3, _admin, client) = deploy_multisig_router(&env);
+
+    let id = client.propose(&s1, &ProposalAction::Pause);
+    client.approve_proposal(&s2, &id);
+    assert!(client.is_paused());
+
+    assert_eq!(
+        client.try_cancel_proposal(&s1, &id),
+        Err(Ok(ContractError::ProposalAlreadyExecuted))
+    );
+}

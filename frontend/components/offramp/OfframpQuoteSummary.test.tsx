@@ -49,6 +49,25 @@ describe('OfframpQuoteSummary', () => {
     expect(screen.getByText(/Bridge\s*→\s*offramp/i)).toBeInTheDocument();
   });
 
+  it('renders the below-minimum state instead of a zero-value quote when belowDisplayMinimum is true', () => {
+    render(
+      <OfframpQuoteSummary
+        quote={{
+          ...NGN_QUOTE_FIXTURE,
+          sourceAmount: '0.000003',
+          receiveNgn: '0.00',
+          belowDisplayMinimum: true,
+        }}
+      />,
+    );
+    expect(screen.getByTestId('offramp-quote-below-minimum')).toBeInTheDocument();
+    expect(screen.queryByTestId('offramp-quote-summary')).not.toBeInTheDocument();
+    expect(screen.getByText(/Below minimum payout/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Amount is below the ₦0\.01 minimum payout preview/i),
+    ).toBeInTheDocument();
+  });
+
   it('does not make any Paycrest network calls', () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     render(<OfframpQuoteSummary quote={NGN_QUOTE_FIXTURE} />);

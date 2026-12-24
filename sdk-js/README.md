@@ -209,3 +209,9 @@ Rate-limited responses (`429`) include `Retry-After` and an `ErrorResponse.detai
 
 - `DEFAULT_PUBLIC_HORIZON_URL` - `https://horizon.stellar.org` (public Horizon default)
 - `DEFAULT_TESTNET_HORIZON_URL` - `https://horizon-testnet.stellar.org` (testnet helper/default for confirm flows)
+
+## Configuration
+
+Set `STELLARROUTE_API_URL` before running the examples (for example
+`https://api.stellarroute.io`). The `embed-quote` example fails fast with a
+clear error when it is unset and never points at a hard-coded IP address.

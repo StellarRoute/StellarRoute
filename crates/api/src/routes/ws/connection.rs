@@ -387,6 +387,13 @@ mod tests {
         }
     }
 
+    fn error_code(raw: &str) -> String {
+        match classify_parse_error(raw).payload {
+            ServerPayload::Error { code, .. } => code,
+            _ => panic!("expected an error message"),
+        }
+    }
+
     #[test]
     fn oversized_action_yields_bounded_unknown_action_message() {
         let action = "a".repeat(10_000);
@@ -455,5 +462,33 @@ mod tests {
         assert_eq!(sanitize_action(&"x".repeat(100)).chars().count(), 32);
         assert_eq!(sanitize_action("a\u{0}b\u{1f}c"), "abc");
         assert_eq!(sanitize_action(""), "");
+    }
+
+    #[test]
+    fn parse_failures_are_classified() {
+        assert_eq!(error_code("{"), "unknown_action");
+        assert_eq!(error_code(r#"{"subscription":{}}"#), "unknown_action");
+        assert_eq!(
+            error_code(r#"{"action":"subscribe","subscription":{}}"#),
+            "invalid_subscription"
+        );
+        assert_eq!(error_code(r#"{"action":"dance"}"#), "unknown_action");
+    }
+
+    #[tokio::test]
+    async fn backpressure_state_tracks_full_and_drained_channel() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut since = None;
+
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_none());
+
+        tx.try_send(ServerMessage::now(ServerPayload::Ping)).unwrap();
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_some());
+
+        rx.recv().await.expect("queued message");
+        update_backpressure_state(&tx, &mut since);
+        assert!(since.is_none());
     }
 }

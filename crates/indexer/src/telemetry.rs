@@ -81,18 +81,82 @@ impl TracingConfig {
             env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "stellarroute-indexer".into());
 
         let otlp_endpoint = env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-
-        let sampling_ratio = env::var("OTEL_SAMPLING_RATIO")
-            .ok()
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(1.0)
-            .clamp(0.0, 1.0);
+        let sampling_ratio = Self::parse_sampling_ratio(env::var("OTEL_SAMPLING_RATIO").ok());
 
         Self {
             service_name,
             otlp_endpoint,
             sampling_ratio,
         }
+    }
+
+    fn parse_sampling_ratio(raw: Option<String>) -> f64 {
+        match raw {
+            Some(s) => match s.parse::<f64>() {
+                Ok(v) if v.is_finite() => v.clamp(0.0, 1.0),
+                Ok(v) => {
+                    tracing::warn!(
+                        value = %v,
+                        "Invalid OTEL_SAMPLING_RATIO (non-finite); defaulting to 1.0"
+                    );
+                    1.0
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        value = %s,
+                        "Invalid OTEL_SAMPLING_RATIO; defaulting to 1.0"
+                    );
+                    1.0
+                }
+            },
+            None => 1.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TracingConfig;
+
+    #[test]
+    fn sampling_ratio_defaults_to_one() {
+        assert_eq!(TracingConfig::parse_sampling_ratio(None), 1.0);
+    }
+
+    #[test]
+    fn sampling_ratio_accepts_valid_value() {
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("0.25".to_string())),
+            0.25
+        );
+    }
+
+    #[test]
+    fn sampling_ratio_clamps_out_of_range() {
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("2.0".to_string())),
+            1.0
+        );
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("-1.0".to_string())),
+            0.0
+        );
+    }
+
+    #[test]
+    fn sampling_ratio_rejects_nan_and_garbage() {
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("NaN".to_string())),
+            1.0
+        );
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("inf".to_string())),
+            1.0
+        );
+        assert_eq!(
+            TracingConfig::parse_sampling_ratio(Some("not-a-number".to_string())),
+            1.0
+        );
     }
 }
 

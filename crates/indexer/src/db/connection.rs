@@ -380,7 +380,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::MIGRATIONS;
+    use super::*;
     use std::collections::HashSet;
     use std::path::Path;
 

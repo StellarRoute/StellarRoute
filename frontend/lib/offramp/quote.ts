@@ -55,6 +55,7 @@ export function buildOfframpQuotePreview(input: {
   const fee = (usdc * OFFRAMP_FEE_BPS) / 10_000;
   const net = Math.max(usdc - fee, 0);
   const receiveNgn = net * INDICATIVE_USDC_NGN;
+  const belowDisplayMinimum = Math.round(receiveNgn * 100) === 0;
 
   const etaLabel =
     input.mode === 'direct'
@@ -72,6 +73,7 @@ export function buildOfframpQuotePreview(input: {
     etaLabel,
     mode: input.mode,
     indicative: true,
+    belowDisplayMinimum,
   };
 }
 

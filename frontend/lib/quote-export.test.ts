@@ -45,5 +45,19 @@ describe("quote export payload", () => {
     expect(csv).toContain("market_from_asset,XLM");
     expect(csv).toContain("route_selected_venue,SDEX");
   });
+
+  it.each([
+    ["XLM\rUSDC", '"XLM\rUSDC"'],
+    ["XLM\nUSDC", '"XLM\nUSDC"'],
+    ["XLM\r\nUSDC", '"XLM\r\nUSDC"'],
+    ["XLM,USDC", '"XLM,USDC"'],
+    ['XLM "via" USDC', '"XLM ""via"" USDC"'],
+  ])("keeps %j in a single route summary cell", (routeSummary, expected) => {
+    const csv = quoteExportToCsv({
+      ...payload,
+      route: { ...payload.route, routeSummary },
+    });
+    expect(csv).toContain(`route_summary,${expected}`);
+  });
 });
 

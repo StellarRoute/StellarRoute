@@ -40,7 +40,12 @@ export function quoteExportToCsv(payload: QuoteExportPayload) {
 }
 
 function escapeCsv(value: string) {
-  if (value.includes(",") || value.includes("\"") || value.includes("\n")) {
+  if (
+    value.includes(",") ||
+    value.includes('"') ||
+    value.includes("\n") ||
+    value.includes("\r")
+  ) {
     return `"${value.replaceAll("\"", "\"\"")}"`;
   }
   return value;
